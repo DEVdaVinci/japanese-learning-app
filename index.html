@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Japanese Learning Gap</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#183837;--muted:#566b67;--line:#d7dfd6;--paper:#fbfaf5;--accent:#ad4228;--pale:#e6eee5}
+body{background:var(--paper);color:var(--ink);font:16px/1.55 "Segoe UI",sans-serif;margin:0}
+#app{max-width:1050px;margin:auto;padding:0 34px}
+h1,h2,p{margin:0}
+h1,h2,.brand,.serif{font-family:Georgia,serif;font-weight:400;letter-spacing:-.035em}
+h1{font-size:clamp(34px,5vw,52px);line-height:1.12;margin:10px 0 15px}
+h2{font-size:27px;line-height:1.25;margin-bottom:10px}
+p{max-width:62ch;color:var(--muted)}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;font-weight:600;background:transparent;border:0;border-radius:9px;padding:10px 15px;min-height:44px}
+button:hover{background:#1737350c}
+:focus-visible{outline:3px solid #b55830;outline-offset:3px}
+h1:focus{outline:none}
+header,nav,.line,.brand,footer,.actions,.row,.rail{display:flex;align-items:center;gap:12px}
+header,footer,.line{justify-content:space-between;flex-wrap:wrap}
+header{padding:23px 0;border-bottom:1px solid var(--line);margin-bottom:32px}
+.brand{font-size:clamp(17px,5vw,28px);gap:9px;line-height:1}
+nav{gap:2px;font-size:15px}
+nav button[aria-current]{background:var(--pale)}
+small,.small,footer{font-size:14px;color:var(--muted)}
+.kicker{font-size:12px;letter-spacing:.13em;font-weight:700;text-transform:uppercase;color:var(--accent)}
+.hero{position:relative;background:#f1e8d6;overflow:hidden;border-radius:18px;display:grid;grid-template-columns:1.25fr 1fr;align-items:center}
+.hero>section{padding:38px;z-index:1}
+.hero p{max-width:410px;color:#495d56}
+.art{width:100%;display:block;align-self:end}
+.columns{display:grid;grid-template-columns:1.1fr 1fr;gap:22px;margin-top:24px}
+.card{border:1px solid var(--line);border-radius:16px;background:#fffefa;padding:26px}
+.primary{background:var(--ink);color:white;padding:13px 24px}
+.primary:hover{background:#285350}
+.secondary{border:1px solid #b7c5bd}
+.actions{flex-wrap:wrap;margin-top:23px}
+.actions button:first-child{min-width:138px}
+hr{border:0;border-top:1px solid var(--line);margin:19px 0}
+.choice{display:flex;gap:12px;align-items:center;border-radius:10px;padding:12px;margin:10px 0;cursor:pointer;border:1px solid var(--line)}
+.choice:has(:checked){background:#edf3eb;border-color:#779681}
+input[type=radio]{accent-color:var(--ink);width:17px;height:17px;flex-shrink:0}
+select,input[type=text]{background:white;min-height:46px;border-radius:8px;border:1px solid #a9bcb3;padding:9px 11px;min-width:0}
+select{width:100%;margin-top:7px}
+input[type=text]{width:100%;font-size:19px}
+label small,.choice strong{display:block}
+.count{font-size:44px;line-height:1}
+.tag{background:var(--pale);border-radius:6px;padding:5px 10px;font-size:14px;font-weight:600}
+.rail{flex-wrap:wrap;gap:6px;margin:14px 0}
+.rail span{padding:4px 9px;border-radius:5px;background:var(--pale);font-size:14px}
+.rail span.extra{background:#f5e2d6;color:#89361e}
+footer{margin:34px 0 20px;border-top:1px solid var(--line);padding:18px 0;gap:6px}
+.focus{max-width:690px;margin:0 auto}
+.focus .card{margin:22px 0}
+.center{text-align:center}
+.center .actions,.center .line{justify-content:center}
+.center p{margin:auto}
+.jp,[lang=ja]{font-family:"Yu Gothic UI","Meiryo",sans-serif}
+.jp{font-size:clamp(38px,7vw,72px);letter-spacing:.05em;font-weight:500}
+.study{min-height:248px;display:grid;place-content:center;background:linear-gradient(115deg,#faf3e5,#f4eedf)}
+.big{font-size:28px}
+.words{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:24px 0}
+.word{display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line);padding:14px 6px}
+.word b{font-size:22px;font-weight:500}
+.fields{display:grid;grid-template-columns:24px 1fr 1fr;gap:13px;align-items:center;margin-bottom:12px}
+.fields span{font-size:14px;color:var(--muted)}
+.fields label{min-width:0}
+.result{border-top:1px solid var(--line);margin-top:14px;padding:15px 0 0;overflow-wrap:anywhere}
+.bad{color:#993d26}
+.good{color:#236448}
+.note{padding:16px 20px;border-radius:10px;background:var(--pale);margin:18px 0}
+progress{width:100%;height:8px;accent-color:#247265;margin:12px 0 22px}
+@media(max-width:720px){
+#app{padding:0 17px}header{flex-wrap:wrap;margin-bottom:22px;padding:16px 0}
+nav button{padding:8px 10px}.hero,.columns,.words{grid-template-columns:1fr}
+.hero>section{padding:25px 23px 0}.art{width:70%;margin:-10px 0 0 auto}
+.card{padding:19px}.columns{gap:14px}.words{gap:0}
+.actions{gap:8px}footer{font-size:13px}.fields{gap:8px}
+}
+@media(max-width:460px){header:has(nav){flex-direction:column;align-items:start}.fields{grid-template-columns:20px 1fr}.fields label:last-child{grid-column:2}.fields{margin-bottom:20px}.actions button{width:100%}.art{margin-top:5px}}
+</style>
+<div id="app"></div>
+<template id="scene">
+<svg class="art" viewBox="0 0 440 302" aria-hidden="true">
+<defs>
+ <pattern id="grain" width="11" height="17" patternUnits="userSpaceOnUse"><path fill="#fff" opacity=".18" d="M3 2h1v2H3zM9 11h1v1H9zM1 13h1v1H1z"/></pattern>
+ <clipPath id="window"><circle cx="257" cy="166" r="146"/></clipPath>
+ <linearGradient id="tea" x2="0" y2="1"><stop stop-color="#637338"/><stop offset="1" stop-color="#a49e43"/></linearGradient>
+</defs>
+<g clip-path="url(#window)">
+ <path fill="#f8f2e5" d="M70 0h370v300H70z"/>
+ <circle cx="275" cy="91" r="44" fill="#de6946"/>
+ <path fill="#bdcabb" d="m69 154 84-38 55 27 107-33 115 31v160H69z"/>
+ <path fill="#809c88" d="m61 214 94-52 58 5 64-32 92 28 65-28v166H61z"/>
+ <path fill="#536f62" d="m65 182 78-4 80 20 131-44 94 29v117H65z"/>
+ <path stroke="#f8f2e5" stroke-width="5" d="M194 0v220M340 0v220M103 143h313"/>
+</g>
+<path d="M461 12Q407 49 339 59Q283 62 243 25M401 44Q363 5 304 0M370 53Q365 80 319 105" fill="none" stroke="#344d3e" stroke-width="4"/>
+<g fill="#49694d"><path d="M330 58Q280 58 277 86Q315 89 330 58M311 53Q286 13 268 12Q271 47 311 53M362 52Q325 33 312 12Q354 12 362 52M397 45Q409 95 384 102Q375 68 397 45M365 63Q322 72 317 88Q354 91 365 63M418 28Q381 29 362 2Q407 1 418 28M351 87Q330 103 329 131Q362 121 351 87"/></g>
+<path fill="#d6b486" d="M16 223Q210 213 444 217V309H0z"/>
+<path d="M77 249h311M19 284h236M372 232h68" stroke="#bc9467" stroke-width="2" opacity=".55"/>
+<ellipse cx="191" cy="244" rx="145" ry="13" fill="#946139" opacity=".35"/>
+<path fill="none" stroke="#263e38" stroke-width="12" d="M109 168Q90 60 169 66Q243 74 210 179"/>
+<path fill="#325a50" d="m99 185-49-29-18 4q18 33 63 59z"/>
+<ellipse fill="#193d38" cx="42" cy="158" rx="12" ry="4"/>
+<path d="M108 153Q58 204 98 239Q162 260 222 235Q251 198 210 153Z" fill="#274b46"/>
+<path d="M133 154Q87 203 123 245Q65 230 91 180L110 155z" fill="#41665c"/>
+<path d="M173 152Q215 187 185 243L220 235Q250 193 208 153Z" fill="#203f3b"/>
+<ellipse cx="159" cy="154" rx="53" ry="9" fill="#162f2e"/>
+<path fill="#4e7062" d="M107 150Q157 113 211 150Q177 164 107 150"/>
+<ellipse cx="158" cy="132" rx="12" ry="7" fill="#233e39"/>
+<path d="M95 181Q165 201 229 179M90 201Q165 222 232 199" stroke="#a7b19b" stroke-width="2" opacity=".45" fill="none"/>
+<ellipse cx="295" cy="266" rx="80" ry="13" fill="#84422b"/>
+<ellipse cx="295" cy="262" rx="81" ry="12" fill="#b85836"/>
+<path d="M244 191Q245 268 277 268H312Q344 261 346 191" fill="#faf3df"/>
+<path d="M318 200Q321 245 304 268L316 267Q345 251 346 191" fill="#dfd7c2"/>
+<ellipse cx="295" cy="191" rx="51" ry="13" fill="#fff9e7"/>
+<ellipse cx="295" cy="193" rx="45" ry="9" fill="url(#tea)"/>
+<path d="M249 223Q293 240 341 223M250 229Q299 245 340 229" stroke="#536f64" stroke-width="3" fill="none"/>
+<path d="M286 174Q269 156 284 143T282 111M302 164Q296 152 307 139" stroke="#fff9ed" stroke-width="4" stroke-linecap="round" fill="none" opacity=".8"/>
+<path fill="url(#grain)" d="M0 0h440v302H0z"/>
+</svg>
+</template>
+<script>
+'use strict'
+const app=document.querySelector('#app')
+const lesson=[['おちゃ','tea','green tea'],['みず','water'],['ごはん','rice','cooked rice','meal'],['さかな','fish'],['たまご','egg'],['パン','bread'],['りんご','apple'],['いちご','strawberry'],['しお','salt'],['さとう','sugar'],['ぎゅうにゅう','milk'],['コーヒー','coffee']]
+const escapeText=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const norm=s=>s.trim().normalize('NFC').toLowerCase()
+const ids=n=>Array.from({length:n},(_,i)=>i)
+const range=a=>a.length===1?a[0]+1:(a[0]+1)+'–'+(a.at(-1)+1)
+function plan(n,full){
+ const out=[]
+ for(let start=0;start<n;start+=6){
+   const end=Math.min(n,start+6)
+   for(let k=start;k<end;k+=2){
+     const pair=[k,k+1]
+     out.push({learn:pair,items:pair})
+     if(k>start && (full||k+2===end))out.push({items:ids(k+2).slice(start),extra:k+2!==end})
+   }
+   if(start>0)out.push({items:ids(end)})
+ }
+ return out
+}
+function grade(items,answers,kind){
+ const used=new Set()
+ const matches=(i,ja,en)=>(kind==='meaning'||norm(ja)===lesson[i][0])&&(kind==='spelling'||lesson[i].slice(1).includes(norm(en)))
+ const order=ids(items.length).sort((a,b)=>Number(matches(items[b],...answers[b]))-Number(matches(items[a],...answers[a])))
+ const scored=[]
+ for(const idx of order){
+   const [ja,en]=answers[idx]
+   const target=items[idx]
+   const options=kind==='rebuild'?items:[target]
+   const matched=options.find(i=>!used.has(i)&&matches(i,ja,en))
+   if(matched!==undefined)used.add(matched)
+   scored[idx]={ja,en,target,matched,ok:matched!==undefined}
+ }
+ return scored
+}
+let size=6,full=true,page='today',beforePause,steps,step,queue,pos,repair,reveal,rows,round,results,history=[],reviews=0,done=false,needsConfirm=false
+const btn=(act,text,style='')=>'<button type="button" class="'+style+'" data-act="'+act+'">'+text+'</button>'
+const main=(act,text)=>btn(act,text+' &nbsp; →','primary')
+const marker=txt=>'<div class="kicker">'+txt+'</div>'
+function header(home){
+ return '<header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><circle fill="#b5482d" cx="16" cy="16" r="16"/><path fill="#fff9e9" d="M5 9q6 0 10 4v12q-4-4-10-4zm22 0q-6 0-10 4v12q4-4 10-4z"/></svg>Japanese Learning Gap</div>'+
+ (home?'<nav aria-label="Study sections">'+['Today','Library','Progress'].map(t=>btn(t.toLowerCase(),t).replace('type="button"','type="button"'+(page===t.toLowerCase()?' aria-current="page"':''))).join('')+'</nav>':page==='paused'?'<span>Paused</span>':btn('pause','Ⅱ &nbsp; Pause','secondary'))+'</header>'
+}
+function today(){
+ if(done)return summary()
+ const list=plan(size,full), total=list.reduce((a,b)=>a+b.items.length,0)
+ return '<div class="hero"><section>'+marker('Vocabulary &nbsp; / &nbsp; Sample lesson')+'<h1>At the tea shop</h1><p>Study two words at a time, then write both the Japanese and English from memory.</p><div class="actions">'+main('start','Start lesson')+'<span class="small">'+size+' words</span></div></section>'+document.querySelector('#scene').innerHTML+'</div>'+
+ '<div class="columns"><section class="card"><h2>Set up your session</h2><label for="length">New words</label><select id="length">'+[2,6,12].map((n,i)=>'<option value="'+n+'" '+(size===n?'selected':'')+'>'+['2 words · Quick tour','6 words · One group','12 words · Two groups'][i]+'</option>').join('')+'</select>'+
+ ['Full','Short'].map((s,i)=>'<label class="choice"><input type="radio" name="mode" value="'+s+'" '+(full===(i===0)?'checked':'')+'><span><strong>'+s+'</strong><small>'+(i?'Combine pairs at the end of each group.':'Rebuild the group after each new pair.')+'</small></span></label>').join('')+'</section>'+
+ '<section class="card" aria-live="polite"><h2>Checkpoint plan</h2><div class="line"><span class="count serif">'+total+'</span><span class="tag">'+list.length+' checks</span></div><p class="small">Word pairs to recall before retries</p><hr><strong>Word numbers at each check</strong><div class="rail">'+list.map(s=>'<span class="'+(s.extra?'extra':'')+'">'+range(s.items)+(s.extra?' +':'')+'</span>').join('')+'</div><p class="small">'+(size===2?'Choose six words to compare schedules.':full?'The + marks an extra check in Full mode.':'Both modes keep the complete group check.')+'</p></section></div>'
+}
+function library(){
+ return marker('Library &nbsp; / &nbsp; Read-only sample')+'<h1>At the tea shop</h1><p>All twelve words in study order. The short lessons use the first two or six.</p><div class="words">'+lesson.map(([ja,en],i)=>'<div class="word"><small>'+(i+1)+'</small><b lang="ja">'+ja+'</b><span>'+en+'</span></div>').join('')+'</div>'+main('today','Back to Today')
+}
+function progress(){
+ return marker('Progress &nbsp; / &nbsp; This visit')+'<h1>Practice record</h1>'+(history.length?'<p>Each row records a separate attempt. Simulated checks have no real delay.</p><div class="card" style="margin:20px 0">'+history.map(h=>'<div class="word"><span>'+h.name+'</span><strong>'+h.right+' / '+h.total+'</strong></div>').join('')+'</div>':'<p>Finish a checkpoint to see your first attempt and any retries here.</p>')+'<div class="actions">'+main('today','Back to Today')+'</div>'
+}
+function checkpoint(){
+ const c=steps[step]
+ if(c.learn)beginLearn(c.learn,false)
+ else rebuild()
+}
+function beginLearn(items,fix){
+ queue=items;pos=0;repair=fix;reveal=0;page='learn'
+}
+function learn(){
+ const [ja,en]=lesson[queue[pos]]
+ return marker((repair?'Repair':'Learn')+' &nbsp; / &nbsp; '+(pos+1)+' of '+queue.length)+'<h1>'+(reveal===1?'Say both from memory':reveal===2?'Check your recall':repair?'Practise the missed word':'Read the word aloud')+'</h1>'+
+ '<p>'+(repair?'You’ll retry words '+range(steps[step].items)+' after this.':'Start with the Japanese, then say the English meaning.')+'</p><div class="card study center">'+(reveal===1?'<span class="serif big">Can you recall both sides?</span>':'<div lang="ja" class="jp">'+ja+'</div><span class="big serif">'+en+'</span>')+'</div><div class="actions">'+(reveal===0?main('hide','Hide word'):reveal===1?main('show','Show answer'):main('next',pos+1===queue.length?'Rebuild from memory':'Next word')+btn('hide','Try again','secondary'))+'</div>'
+}
+function rebuild(){
+ page='rebuild';round='rebuild';queue=steps[step].items;rows=queue.map(()=>['','']);needsConfirm=false
+}
+function field(i,side,label){
+ return '<label><small>'+label+'</small><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" lang="'+(side?'en':'ja')+'" data-row="'+i+'" data-col="'+side+'" value="'+escapeText(rows[i][side])+'" aria-label="'+label+' '+(i+1)+'"></label>'
+}
+function rebuildView(){
+ return marker('Rebuild &nbsp; / &nbsp; Check '+(step+1)+' of '+steps.length)+'<h1>Words '+range(queue)+'</h1><p>Fill in both sides from memory. Start in either column. Correct pairs count in any order.</p><form class="card">'+queue.map((i,j)=>'<div class="fields"><span>'+(i+1)+'</span>'+field(j,0,'Japanese · kana')+field(j,1,'English')+'</div>').join('')+
+ (needsConfirm?'<div role="alert" class="note">Some fields are empty. Submit to count them as missed, or keep typing.</div>':'')+'<div class="actions">'+main('submit',needsConfirm?'Submit with blanks':'Check my answers')+'</div></form>'
+}
+function shuffled(n){
+ const a=ids(n)
+ for(let i=n-1;i>0;i--){
+   const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]
+ }
+ if(a.every((x,i)=>x===i))a.reverse()
+ return a
+}
+function startRound(k){
+ round=k;page='round';pos=0;queue=k==='meaning'?ids(size):shuffled(size)
+ rows=queue.map(()=>['',''])
+}
+function title(){
+ return round==='rebuild'?'Words '+range(queue):round==='meaning'?'Japanese → English':round==='spelling'?'English → kana':round==='day1'?'Simulated day 1':'Simulated day 7'
+}
+function roundView(){
+ const en=round==='meaning',i=queue[pos]
+ return marker(title()+' &nbsp; / &nbsp; '+(pos+1)+' of '+queue.length)+'<h1>'+(en?'Recall the meaning':'Write the Japanese')+'</h1><p>Results appear after the last word.</p><progress value="'+pos+'" max="'+queue.length+'" aria-label="Answers saved"></progress><div class="card"><div class="center '+(en?'jp':'serif big')+'" lang="'+(en?'ja':'en')+'">'+lesson[i][en?0:1]+'</div><hr>'+field(pos,en?1:0,en?'English':'Japanese · kana')+
+ '<div class="actions">'+main('commit',pos===queue.length-1?'Finish round':'Next prompt')+btn('skip','I forgot','secondary')+'</div><p role="alert" id="empty"></p></div>'
+}
+function check(){
+ const kind=round==='rebuild'?'rebuild':round==='meaning'?'meaning':'spelling'
+ results=grade(queue,rows,kind)
+ const right=results.filter(r=>r.ok).length
+ const name=title()
+ history.push({name,right,total:queue.length})
+ page='feedback'
+}
+function misses(){
+ return queue.filter(i=>!results.some(r=>r.matched===i))
+}
+function feedback(){
+ const missing=misses(),isSet=round==='rebuild'
+ const swapped=results.filter(r=>r.ok&&r.matched!==r.target).length
+ const label=isSet?(missing.length?'Practise misses':step+1<steps.length?'Continue':'Check meanings'):round==='meaning'?'Check spelling':'See summary'
+ let left=0
+ return marker(title()+' &nbsp; / &nbsp; Results')+'<h1>'+(queue.length-missing.length)+' of '+queue.length+' correct</h1>'+
+ (swapped?'<div class="note">'+swapped+' correct '+(swapped===1?'pair was':'pairs were')+' in a different position. You earned full credit for each.</div>':'')+
+ '<p>'+(missing.length?(isSet?'Review the missed words, then retry this range.':'Compare your answers below. Your first attempt stays on record.'):'All answers matched the sample list.')+'</p>'+
+ '<div class="card">'+results.map((r,i)=>{
+   const id=r.ok?r.matched:missing[left++]
+   const [ja,en]=lesson[id]
+   const entered=round==='meaning'?r.en||'Blank':isSet?(r.ja||'Blank')+' · '+(r.en||'Blank'):r.ja||'Blank'
+   return '<div class="result"><div class="line"><strong class="'+(r.ok?'good':'bad')+'">'+(r.ok?'✓ Correct':'× Missed')+'</strong><small>'+(isSet?'Row ':'Prompt ')+(i+1)+'</small></div><div>'+escapeText(entered)+'</div><p>'+(isSet&&!r.ok?'Missing pair':'Model')+' &nbsp; <b lang="ja">'+ja+'</b> · '+en+'</p></div>'
+ }).join('')+'</div><div class="actions">'+main('advance',label)+'</div>'
+}
+function summary(){
+ const rounds=history.filter(h=>!h.name.startsWith('Words'))
+ return marker('At the tea shop &nbsp; / &nbsp; '+(full?'Full':'Short'))+'<h1>'+(reviews===2?'Walkthrough complete':'Lesson complete')+'</h1><p>These follow-up checks simulate a return visit. Your scores here measure immediate recall only.</p><div class="card" style="margin-top:20px">'+rounds.map(h=>'<div class="word"><span>'+h.name+'</span><strong>'+h.right+' / '+h.total+'</strong></div>').join('')+'</div><div class="actions">'+(reviews<2?main('jump','Simulate day '+(reviews===0?'1':'7')):'')+btn('progress','View all attempts','secondary')+btn('reset','New walkthrough')+'</div>'
+}
+function render(focus=true){
+ const home=['today','library','progress'].includes(page)
+ const body=({today,library,progress,learn,rebuild:rebuildView,feedback,round:roundView,paused:()=>marker('Session paused')+'<h1>Ready when you are</h1><p>Answers are covered. Your draft will stay here while this page is open.</p><div class="actions">'+main('resume','Resume')+btn('exit','End walkthrough')+'</div>'})[page]()
+ app.innerHTML=header(home)+'<main class="'+(home?'':'focus')+'">'+body+'</main><footer><span>Preview · Sample words only</span><span>Reloading clears this walkthrough</span></footer>'
+ if(focus){
+   const h=app.querySelector('h1');h.tabIndex=-1;h.focus({preventScroll:true});window.scrollTo(0,0)
+ }
+}
+app.addEventListener('submit',e=>e.preventDefault())
+app.addEventListener('change',e=>{
+ const t=e.target
+ if(t.id==='length'||t.name==='mode'){
+   if(t.id==='length')size=Number(t.value);else full=t.value==='Full'
+   render(false);app.querySelector(t.id?'#length':'input:checked').focus({preventScroll:true})
+ }
+})
+app.addEventListener('input',e=>{
+ const t=e.target
+ if(t.dataset.row!==undefined)rows[+t.dataset.row][+t.dataset.col]=t.value
+})
+app.addEventListener('click',e=>{
+ const b=e.target.closest('[data-act]')
+ if(!b)return
+ const a=b.dataset.act
+ if(['today','library','progress'].includes(a))page=a
+ if(a==='start'){history=[];reviews=0;done=false;steps=plan(size,full);step=0;checkpoint()}
+ if(a==='hide')reveal=1
+ if(a==='show')reveal=2
+ if(a==='next'){reveal=0;if(++pos===queue.length)rebuild()}
+ if(a==='pause'){beforePause=page;page='paused'}
+ if(a==='resume')page=beforePause
+ if(a==='exit'||a==='reset'){
+  if(!confirm('Clear this walkthrough and start over?'))return
+  done=false;reviews=0;history=[];page='today'
+ }
+ if(a==='submit'){
+   if(!needsConfirm&&rows.some(r=>r.some(x=>!norm(x))))needsConfirm=true
+   else check()
+ }
+ if(a==='commit'||a==='skip'){
+   if(a==='skip')rows[pos]=['','']
+   else if(!norm(rows[pos][round==='meaning'?1:0])){document.getElementById('empty').textContent='Enter an answer or choose “I forgot”.';return}
+   if(++pos===queue.length)check()
+ }
+ if(a==='advance'){
+   if(round==='rebuild'){
+     const missed=misses()
+     if(missed.length)beginLearn(missed,true)
+     else if(++step<steps.length)checkpoint()
+     else startRound('meaning')
+   }else if(round==='meaning')startRound('spelling')
+   else{if(round==='day1'||round==='day7')reviews++;done=true;page='today'}
+ }
+ if(a==='jump')startRound(reviews?'day7':'day1')
+ render()
+})
+render(false)
+</script>
+</html>
+

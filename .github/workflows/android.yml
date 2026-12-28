@@ -1,0 +1,75 @@
+name: Test and distribute
+on:
+  push:
+    branches: [codex-main, main]
+  pull_request:
+    branches: [codex-main, main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check study logic
+        run: node check.mjs
+      - name: Compile Android
+        run: |
+          sdkmanager "build-tools;34.0.0" "platforms;android-35"
+          python3 build.py
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging build/unsigned.apk | head -5
+      - name: Smoke test web container
+        run: |
+          docker build -t gap-web .
+          docker run -d --name lesson -p 127.0.0.1:8080:8080 gap-web
+          trap 'docker stop lesson' EXIT
+          curl --retry 6 --retry-connrefused -fsS http://127.0.0.1:8080/index.html -o /tmp/lesson.html
+          cmp index.html /tmp/lesson.html
+  publish:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/codex-main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: android-release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and publish a matching signed draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          apk="JapaneseLearningGap-$version.apk"
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.draft and .tag_name == \"$tag\" and .target_commitish == \"codex-main\") | .id")
+          if [[ -z "$id" ]]; then
+            echo "No signed draft awaiting publication for $tag"
+            exit 0
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq '.assets[].name')" = "$apk"
+          gh release download "$tag" --pattern "$apk"
+          sha256sum --check release.sha256
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          sdkmanager "build-tools;34.0.0"
+          "$tools/apksigner" verify --print-certs "$apk" > signer.txt
+          grep -Fx "Signer #1 certificate SHA-256 digest: $(cat certificate.sha256)" signer.txt
+          "$tools/aapt" dump badging "$apk" > package.txt
+          grep -F "package: name='io.github.devdavinci.japaneselearninggap'" package.txt | grep -F "versionName='$version'"
+          unzip -p "$apk" assets/index.html | cmp - index.html
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/codex-main" --jq .commit.sha)" = "$GITHUB_SHA"
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f target_commitish="$GITHUB_SHA" --silent
