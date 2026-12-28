@@ -1,0 +1,1 @@
+Treat main as read-only. Only a human may merge into main. Base work on codex-main, return feature changes there and use a pull request for human review into main. Target release tags at tested codex-main commits. Include a detailed purpose, changes, verification and limitations in every commit and pull request. Keep signing material and personal study notes private.
