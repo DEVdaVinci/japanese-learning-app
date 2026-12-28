@@ -32,8 +32,8 @@ jobs:
         run: |
           docker build -t gap-web .
           docker run -d --name lesson -p 127.0.0.1:8080:8080 gap-web
-          trap 'docker stop lesson' EXIT
-          curl --retry 6 --retry-connrefused -fsS http://127.0.0.1:8080/index.html -o /tmp/lesson.html
+          trap 'docker stop -t 2 lesson' EXIT
+          curl --retry 8 --retry-all-errors --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:8080/index.html -o /tmp/lesson.html
           cmp index.html /tmp/lesson.html
   publish:
     needs: check
