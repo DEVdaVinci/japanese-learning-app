@@ -28,7 +28,8 @@ if work.exists():
     shutil.rmtree(work)
 work.mkdir()
 (work / "assets").mkdir()
-shutil.copyfile("index.html", work / "assets/index.html")
+# Match the repository's LF policy even after an editor saves CRLF on Windows.
+(work / "assets/index.html").write_bytes(Path("index.html").read_bytes().replace(b"\r\n", b"\n"))
 
 def run(*args):
     subprocess.run(list(map(str, args)), check=True)
