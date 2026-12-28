@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Japanese Learning Gap</title>
+<title>Japanese Learning App</title>
 <style>
 *{box-sizing:border-box}
 :root{--ink:#183837;--muted:#566b67;--line:#d7dfd6;--paper:#fbfaf5;--accent:#ad4228;--pale:#e6eee5}
@@ -163,7 +163,7 @@ const btn=(act,text,style='')=>'<button type="button" class="'+style+'" data-act
 const main=(act,text)=>btn(act,text+' &nbsp; →','primary')
 const marker=txt=>'<div class="kicker">'+txt+'</div>'
 function header(home){
- return '<header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><circle fill="#b5482d" cx="16" cy="16" r="16"/><path fill="#fff9e9" d="M5 9q6 0 10 4v12q-4-4-10-4zm22 0q-6 0-10 4v12q4-4 10-4z"/></svg>Japanese Learning Gap</div>'+
+ return '<header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><circle fill="#b5482d" cx="16" cy="16" r="16"/><path fill="#fff9e9" d="M5 9q6 0 10 4v12q-4-4-10-4zm22 0q-6 0-10 4v12q4-4 10-4z"/></svg>Japanese Learning App</div>'+
  (home?'<nav aria-label="Study sections">'+['Today','Library','Progress'].map(t=>btn(t.toLowerCase(),t).replace('type="button"','type="button"'+(page===t.toLowerCase()?' aria-current="page"':''))).join('')+'</nav>':page==='paused'?'<span>Paused</span>':btn('pause','Ⅱ &nbsp; Pause','secondary'))+'</header>'
 }
 function today(){
