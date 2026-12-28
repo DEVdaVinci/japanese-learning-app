@@ -79,6 +79,30 @@ nav button{padding:8px 10px}.hero,.columns,.words{grid-template-columns:1fr}
 .actions{gap:8px}footer{font-size:13px}.fields{gap:8px}
 }
 @media(max-width:460px){header:has(nav){flex-direction:column;align-items:start}.fields{grid-template-columns:20px 1fr}.fields label:last-child{grid-column:2}.fields{margin-bottom:20px}.actions button{width:100%}.art{margin-top:5px}}
+
+body{overflow-wrap:anywhere}
+.card,details{margin:18px 0}
+.columns .card{margin:0;min-width:0}
+label{display:block}
+label+label,label input[type=text],fieldset{margin-top:10px}
+textarea{display:block;width:100%;font:inherit;color:inherit;border:1px solid #a9bcb3;border-radius:8px;padding:12px;resize:vertical}
+fieldset{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:0;border:0}
+legend{color:var(--muted);font-size:14px;padding:0}
+fieldset label,fieldset label+label{padding:9px 10px;border-radius:8px;background:var(--pale);margin:4px 0;cursor:pointer}
+input[type=radio]{vertical-align:middle;margin:0}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:16px;margin:18px 0}
+.metrics strong{display:block;font:26px Georgia,serif}
+.wordlink{display:flex;text-align:left;justify-content:space-between;width:100%;gap:10px;font-weight:400;padding:14px 2px}
+.wordlink+.wordlink{border-top:1px solid var(--line)}
+.wordlink span:last-child,.word span:last-child{text-align:right}
+.wordlink small,.word small,.result small{display:block}
+.wordlink strong{font-size:18px}
+summary{cursor:pointer;font-weight:600;padding:12px 0}
+details p{margin:8px 0}
+h2:not(.card h2){margin-top:26px}
+.choice span{min-width:0}
+.fields label+label{margin:0}
+@media(max-width:480px){.card{padding:15px}.wordlink small,.word small{font-size:13px}.wordlink{font-size:14px}.word{align-items:start;flex-wrap:wrap}.wordlink span{min-width:0}.metrics{gap:14px}.metrics strong{font-size:22px}.hero h1{font-size:31px}.actions button{min-width:0}fieldset{gap:5px}fieldset label,fieldset label+label{padding:11px 7px}}
 </style>
 <div id="app"></div>
 <template id="scene">
@@ -125,23 +149,33 @@ nav button{padding:8px 10px}.hero,.columns,.words{grid-template-columns:1fr}
 <script>
 'use strict'
 const app=document.querySelector('#app')
-const lesson=[['おちゃ','tea','green tea'],['みず','water'],['ごはん','rice','cooked rice','meal'],['さかな','fish'],['たまご','egg'],['パン','bread'],['りんご','apple'],['いちご','strawberry'],['しお','salt'],['さとう','sugar'],['ぎゅうにゅう','milk'],['コーヒー','coffee']]
+let lesson=[['おちゃ','tea','green tea'],['みず','water'],['ごはん','rice','cooked rice','meal'],['さかな','fish'],['たまご','egg'],['パン','bread'],['りんご','apple'],['いちご','strawberry'],['しお','salt'],['さとう','sugar'],['ぎゅうにゅう','milk'],['コーヒー','coffee']]
 const escapeText=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const norm=s=>s.trim().normalize('NFC').toLowerCase()
 const ids=n=>Array.from({length:n},(_,i)=>i)
 const range=a=>a.length===1?a[0]+1:(a[0]+1)+'–'+(a.at(-1)+1)
+
 function plan(n,full){
- const out=[]
- for(let start=0;start<n;start+=6){
-   const end=Math.min(n,start+6)
-   for(let k=start;k<end;k+=2){
-     const pair=[k,k+1]
-     out.push({learn:pair,items:pair})
-     if(k>start && (full||k+2===end))out.push({items:ids(k+2).slice(start),extra:k+2!==end})
-   }
-   if(start>0)out.push({items:ids(end)})
- }
- return out
+  const steps=[]
+  let start=0
+  while(start<n){
+    let end=Math.min(start+6,n)
+    if(n-end===1) end--
+    let pos=start
+    while(pos<end){
+      const count=end-pos<=3 ? end-pos : 2
+      const group=ids(count).map(i=>i+pos)
+      steps.push({learn:group,items:group})
+      const final=pos+count===end
+      if(pos>start && (full||final)){
+        steps.push({items:ids(pos+count).slice(start),extra:!final})
+      }
+      pos+=count
+    }
+    if(start>0 && (full||end===n)) steps.push({items:ids(end)})
+    start=end
+  }
+  return steps
 }
 function grade(items,answers,kind){
  const used=new Set()
@@ -158,158 +192,763 @@ function grade(items,answers,kind){
  }
  return scored
 }
-let size=6,full=true,page='today',beforePause,steps,step,queue,pos,repair,reveal,rows,round,results,history=[],reviews=0,done=false,needsConfirm=false
-const btn=(act,text,style='')=>'<button type="button" class="'+style+'" data-act="'+act+'">'+text+'</button>'
-const main=(act,text)=>btn(act,text+' &nbsp; →','primary')
-const marker=txt=>'<div class="kicker">'+txt+'</div>'
-function header(home){
- return '<header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><circle fill="#b5482d" cx="16" cy="16" r="16"/><path fill="#fff9e9" d="M5 9q6 0 10 4v12q-4-4-10-4zm22 0q-6 0-10 4v12q4-4 10-4z"/></svg>Japanese Learning App</div>'+
- (home?'<nav aria-label="Study sections">'+['Today','Library','Progress'].map(t=>btn(t.toLowerCase(),t).replace('type="button"','type="button"'+(page===t.toLowerCase()?' aria-current="page"':''))).join('')+'</nav>':page==='paused'?'<span>Paused</span>':btn('pause','Ⅱ &nbsp; Pause','secondary'))+'</header>'
+
+const day = 86400000
+const strategies = {
+  Adaptive: 'Practise misses individually. Hard kana return after other words when possible.',
+  Full: 'Rebuild after each pair and repeat the whole checkpoint after a miss.',
+  Short: 'Combine pairs at group boundaries and repeat missed checkpoints in full.'
 }
-function today(){
- if(done)return summary()
- const list=plan(size,full), total=list.reduce((a,b)=>a+b.items.length,0)
- return '<div class="hero"><section>'+marker('Vocabulary &nbsp; / &nbsp; Sample lesson')+'<h1>At the tea shop</h1><p>Study two words at a time, then write both the Japanese and English from memory.</p><div class="actions">'+main('start','Start lesson')+'<span class="small">'+size+' words</span></div></section>'+document.querySelector('#scene').innerHTML+'</div>'+
- '<div class="columns"><section class="card"><h2>Set up your session</h2><label for="length">New words</label><select id="length">'+[2,6,12].map((n,i)=>'<option value="'+n+'" '+(size===n?'selected':'')+'>'+['2 words · Quick tour','6 words · One group','12 words · Two groups'][i]+'</option>').join('')+'</select>'+
- ['Full','Short'].map((s,i)=>'<label class="choice"><input type="radio" name="mode" value="'+s+'" '+(full===(i===0)?'checked':'')+'><span><strong>'+s+'</strong><small>'+(i?'Combine pairs at the end of each group.':'Rebuild the group after each new pair.')+'</small></span></label>').join('')+'</section>'+
- '<section class="card" aria-live="polite"><h2>Checkpoint plan</h2><div class="line"><span class="count serif">'+total+'</span><span class="tag">'+list.length+' checks</span></div><p class="small">Word pairs to recall before retries</p><hr><strong>Word numbers at each check</strong><div class="rail">'+list.map(s=>'<span class="'+(s.extra?'extra':'')+'">'+range(s.items)+(s.extra?' +':'')+'</span>').join('')+'</div><p class="small">'+(size===2?'Choose six words to compare schedules.':full?'The + marks an extra check in Full mode.':'Both modes keep the complete group check.')+'</p></section></div>'
+const tasks = {
+  model:'Study', reveal:'Reveal', repair:'Correction', feedback:'Answer shown',
+  rebuild:'Blank-page recall', choice:'Recognition', meaning:'Recall English',
+  spelling:'Recall kana', retry:'Kana retry', review:'Delayed kana'
 }
-function library(){
- return marker('Library &nbsp; / &nbsp; Read-only sample')+'<h1>At the tea shop</h1><p>All twelve words in study order. The short lessons use the first two or six.</p><div class="words">'+lesson.map(([ja,en],i)=>'<div class="word"><small>'+(i+1)+'</small><b lang="ja">'+ja+'</b><span>'+en+'</span></div>').join('')+'</div>'+main('today','Back to Today')
+const drills = ['rebuild','choice','meaning','spelling','retry','review']
+const wordKey = word => JSON.stringify(word.slice(0,2).map(norm))
+const duration = ms => {
+  if (!ms) return '0s'
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  return seconds < 60 ? seconds+'s' : Math.floor(seconds/60)+'m '+seconds%60+'s'
 }
-function progress(){
- return marker('Progress &nbsp; / &nbsp; This visit')+'<h1>Practice record</h1>'+(history.length?'<p>Each row records a separate attempt. Simulated checks have no real delay.</p><div class="card" style="margin:20px 0">'+history.map(h=>'<div class="word"><span>'+h.name+'</span><strong>'+h.right+' / '+h.total+'</strong></div>').join('')+'</div>':'<p>Finish a checkpoint to see your first attempt and any retries here.</p>')+'<div class="actions">'+main('today','Back to Today')+'</div>'
+function shuffled(items){
+  const bag = [...items]
+  for(let i=bag.length-1; i>0; i--){
+    const j = Math.floor(Math.random()*(i+1))
+    ;[bag[i],bag[j]] = [bag[j],bag[i]]
+  }
+  if (bag.length>1 && bag.every((value,i)=>value===items[i])) bag.reverse()
+  return bag
+}
+function practicePlan(n,mode){
+  return plan(n, mode==='Full')
+}
+function delayedRetry(queue, pos, key){
+  // Require two distinct intervening targets, even when the queue already contains retries.
+  const others = new Set()
+  for(let i=pos+1; i<queue.length; i++){
+    if(queue[i]===key) return false
+    others.add(queue[i])
+    if(others.size===2){
+      queue.splice(i+1,0,key)
+      return true
+    }
+  }
+  return false
+}
+function parseWords(input){
+  const words = []
+  const kana = new Set(), meanings = new Set()
+  for(const line of input.split(/\r?\n/)){
+    if(!line.trim()) continue
+    const entry = line.split(/[\t,，]/).map(v=>v.trim().normalize('NFC'))
+    if(entry.length<2 || entry.some(v=>!v || v.length>80) ||
+       !/^[\p{Script=Hiragana}\p{Script=Katakana}ー・\s]+$/u.test(entry[0])){
+      throw Error(`Check entry ${words.length+1}. Use kana, a comma, then an English meaning.`)
+    }
+    if(kana.has(entry[0]) || entry.slice(1).some(m=>meanings.has(norm(m)))){
+      throw Error(`Entry ${words.length+1} repeats a spelling or meaning. Use distinct cues.`)
+    }
+    kana.add(entry[0])
+    entry.slice(1).forEach(m=>meanings.add(norm(m)))
+    words.push(entry)
+  }
+  if(words.length<2 || words.length>30) throw Error('Include 2 to 30 words in a lesson.')
+  return words
+}
+function statsFor(events){
+  const skills = Object.fromEntries(drills.map(k=>[k,{right:0,n:0}]))
+  let active=0, tries=0, misses=0, hard=0, easy=0
+  let lastContact=0, due=null, anchor=null, interval=1, firstWeek=null
+  let lastReview=null, lastKana=null, gap=0, successes=0
+  const milestones = []
+  const seen = new Set()
+  function milestone(label,event,contacts){
+    if(seen.has(label)) return
+    seen.add(label)
+    milestones.push({label, at:event.at, contacts, tries, misses, active})
+  }
+  events.forEach((event,i)=>{
+    const {kind,ok,at,ms} = event
+    const elapsed = at-lastContact
+    const priorTime=active
+    active+=ms
+    if(skills[kind]){
+      tries++
+      skills[kind].n++
+      if(ok) skills[kind].right++
+      else misses++
+      if(event.effort==='Hard') hard++
+      if(event.effort==='Easy') easy++
+      if(ok && kind==='choice') milestone('Recognized',event,i+1)
+      if(ok && kind==='meaning') milestone('Recalled meaning',event,i+1)
+      if(ok && kind==='rebuild') milestone('Rebuilt pair',event,i+1)
+    }
+    if(kind==='spelling' || kind==='retry' || kind==='review'){
+      lastKana=event
+      if(ok) milestone('Recalled kana',event,i+1)
+      if(anchor===null) anchor=at
+      if(kind==='review'){
+        gap=Math.max(0,elapsed)
+        lastReview=event
+        if(gap>=day && ok){
+          successes++
+          milestone('Recalled after 24h+',event,i+1)
+          if(gap>=7*day) milestone('Recalled after 7d+ away',event,i+1)
+        }
+        if(at-anchor>=7*day && !firstWeek){
+          firstWeek={ok,priorTime,age:at-anchor,gap,at,contacts:i+1,tries}
+          if(ok) milestone('Passed week check',event,i+1)
+        }
+        if(!ok || event.effort==='Hard') interval=1
+        else if(!firstWeek) interval=6
+        else interval=Math.min(60,Math.max(7,interval*2))
+      } else interval=1
+      due=at+interval*day
+      if(!firstWeek) due=Math.min(due,anchor+7*day)
+    }
+    // A new target exposure delays an independent check for at least 24 hours.
+    if(due!==null) due=Math.max(due,at+day)
+    lastContact=at
+  })
+  return {skills,events,active,tries,misses,easy,hard,lastContact,due,anchor,firstWeek,
+          lastReview,lastKana,gap,successes,milestones,method:events[0]?.method,
+          mixed:new Set(events.map(e=>e.method)).size>1}
+}
+function statusOf(record,now){
+  if(!record.lastKana) return record.tries?'Practising':'Introduced'
+  if(!record.lastKana.ok) return 'Missed kana'
+  if(record.due<=now) return 'Due again'
+  if(record.lastKana.effort==='Hard') return 'Effortful'
+  if(record.lastKana.kind!=='review') return 'Recalled in practice'
+  if(record.gap>=7*day) return 'Recalled after 7d+'
+  return 'Recalled after 24h+'
+}
+function byWord(log){
+  const groups=new Map()
+  for(const e of log){
+    if(!groups.has(e.key)) groups.set(e.key,[])
+    groups.get(e.key).push(e)
+  }
+  return [...groups].map(([key,events])=>({key,word:events[0].word,...statsFor(events)}))
+}
+function weekComparison(records,method){
+  const all=records.filter(r=>r.method===method)
+  const tested=all.filter(r=>r.firstWeek)
+  const matched=tested.filter(r=>r.firstWeek.age<8*day && r.firstWeek.gap>=day &&
+      r.events.filter(e=>e.at<=r.firstWeek.at).every(e=>e.method===method && !e.repeated))
+  const right=matched.filter(r=>r.firstWeek.ok).length
+  const time=matched.reduce((sum,r)=>sum+r.firstWeek.priorTime,0)
+  return {total:all.length, tested:tested.length, n:matched.length, right, time,
+          efficiency:time ? right*600000/time : null}
+}
+function median(values){
+  const sorted=[...values].sort((a,b)=>a-b)
+  const mid=Math.floor(values.length/2)
+  return (sorted[mid]+sorted[Math.floor((sorted.length-1)/2)])/2
+}
+function estimate(sessions,method,count){
+  const times=sessions.filter(s=>s.method===method && s.newList && s.count===count && s.ms>0)
+                      .map(s=>s.ms)
+  if(times.length<2) return null
+  return {median:median(times),min:Math.min(...times),max:Math.max(...times),n:times.length}
+}
+
+const sample=lesson
+const marker=text=>`<div class="kicker">${text}</div>`
+const button=(action,text,style='')=>`<button type="button" class="${style}" data-act="${action}">${text}</button>`
+const primary=(action,text)=>button(action,text+' &nbsp; →','primary')
+const option=(value,text,selected)=>`<option value="${value}" ${selected?'selected':''}>${escapeText(text)}</option>`
+const date=ts=>new Date(ts).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
+const ratio=s=>s.n ? `${s.right}/${s.n}` : '—'
+const label=(text,value)=>`<div><small>${text}</small><strong>${value}</strong></div>`
+const minutes=ms=>`${(ms/60000).toFixed(1)} min`
+const describeGap=ms=>ms>=day ? (ms/day).toFixed(1)+' days' : duration(ms)
+let data={revision:0,lists:[{name:'At the tea shop',words:sample}],selected:0,
+          count:6,method:'Adaptive',run:null,sessions:[]}
+let log=[],pending=[],records=[],db,screen='today',detailIndex=0
+let ready=false,busy=false,clock=0
+let nextWrite=Promise.resolve()
+function fail(error){
+  ready=false
+  clearInterval(ticker)
+  const banner=document.createElement('div')
+  banner.className='note bad'
+  banner.setAttribute('role','alert')
+  banner.textContent=`Saving stopped. ${error.message} Keep a copy of any unsaved answers and reload.`
+  app.prepend(banner)
+}
+function openStorage(){
+  const request=indexedDB.open('jla-study',1)
+  request.onupgradeneeded=()=>{
+    request.result.createObjectStore('state')
+    request.result.createObjectStore('practice',{autoIncrement:true})
+  }
+  request.onerror=()=>fail(request.error)
+  request.onsuccess=()=>{
+    db=request.result
+    const tx=db.transaction(['state','practice'])
+    const saved=tx.objectStore('state').get('local')
+    const events=tx.objectStore('practice').getAll()
+    tx.onabort=()=>fail(tx.error)
+    tx.oncomplete=()=>{
+      if(saved.result) data=saved.result
+      log=events.result
+      records=byWord(log)
+      if(data.run){
+        screen='paused'
+        lesson=data.run.words
+      }
+      ready=true
+      render(false)
+    }
+  }
+}
+function save(){
+  const expected=data.revision++
+  const snapshot=structuredClone(data)
+  const batch=pending.splice(0)
+  if(batch.length) {
+    log.push(...batch)
+    records=byWord(log)
+  }
+  nextWrite=nextWrite.then(()=>new Promise((resolve,reject)=>{
+    const tx=db.transaction(['state','practice'],'readwrite')
+    const state=tx.objectStore('state')
+    const read=state.get('local')
+    let conflict=false
+    read.onsuccess=()=>{
+      if((read.result?.revision??0)!==expected){
+        conflict=true
+        tx.abort()
+        return
+      }
+      for(const e of batch) tx.objectStore('practice').add(e)
+      state.put(snapshot,'local')
+    }
+    tx.oncomplete=resolve
+    tx.onabort=()=>reject(conflict?Error('Another tab saved a newer session.'):tx.error || Error('Storage unavailable.'))
+  }))
+  nextWrite.catch(err=>{if(ready)fail(err)})
+  return nextWrite
+}
+function charge(){
+  if(!data.run || screen==='paused' || !clock)return
+  const now=performance.now()
+  data.run.elapsed+=Math.min(60000,Math.max(0,now-clock))
+  clock=now
+}
+function consume(){
+  const s=data.run
+  const ms=Math.round(s.elapsed)
+  s.elapsed=0
+  s.total+=ms
+  return ms
+}
+function observe(i,kind,ms,extra={}){
+  const s=data.run
+  const word=lesson[i],key=wordKey(word)
+  pending.push({at:Date.now(),key,word,kind,ms,session:s.id,method:s.methods[i],
+                repeated:s.repeated[i],...extra})
+}
+function enter(page){
+  screen=page
+  data.run.page=page
+}
+function learnSet(items,repair){
+  Object.assign(data.run,{queue:items,pos:0,phase:0,repair})
+  enter('learn')
 }
 function checkpoint(){
- const c=steps[step]
- if(c.learn)beginLearn(c.learn,false)
- else rebuild()
+  const s=data.run
+  const step=s.plan[s.step]
+  if(step.learn)learnSet(step.learn,false)
+  else beginRebuild()
 }
-function beginLearn(items,fix){
- queue=items;pos=0;repair=fix;reveal=0;page='learn'
+function start(due){
+  const words=due ? due.map(r=>r.word) : data.lists[data.selected].words.slice(0,data.count)
+  lesson=words
+  const repeated=words.map(word=>!due && records.some(r=>r.key===wordKey(word)))
+  const methods=due ? due.map(r=>r.events.at(-1).method) : words.map(()=>data.method)
+  data.run={id:Date.now(),words,methods,repeated,method:due?'Review':data.method,
+    name:due?'Scheduled review':data.lists[data.selected].name,
+    elapsed:0,total:0,step:0,plan:due?[]:practicePlan(words.length,data.method),
+    attempt:0,results:[],summary:[],missing:[],retries:[],effort:'',round:'',repairs:[]}
+  if(due)startRound('review')
+  else checkpoint()
+}
+function beginRebuild(){
+  const s=data.run
+  s.queue=s.plan[s.step].items
+  s.rows=s.queue.map(()=>['',''])
+  s.confirmBlank=false
+  enter('rebuild')
+}
+function nextStep(){
+  const s=data.run
+  s.attempt=0
+  if(++s.step<s.plan.length) checkpoint()
+  else startRound('choice')
+}
+function finishCard(){
+  const s=data.run
+  const i=s.queue[s.pos]
+  if(s.phase===0){
+    observe(i,s.repair?'repair':'model',consume())
+    s.phase=1
+  }else if(s.phase===1){
+    s.phase=2
+  }else{
+    observe(i,'reveal',consume())
+    s.phase=0
+    if(++s.pos===s.queue.length){
+      if(s.repair && s.method==='Adaptive') nextStep()
+      else beginRebuild()
+    }
+  }
+}
+function checkRebuild(){
+  const s=data.run
+  if(!s.confirmBlank && s.rows.some(row=>row.some(x=>!norm(x)))){
+    s.confirmBlank=true
+    return
+  }
+  const ms=consume()/s.queue.length
+  s.results=grade(s.queue,s.rows,'rebuild')
+  s.missing=s.queue.filter(i=>!s.results.some(row=>row.matched===i))
+  const unmatched=[...s.missing]
+  for(const row of s.results){
+    row.id=row.ok?row.matched:unmatched.shift()
+    observe(row.id,'rebuild',ms,{ok:row.ok,attempt:s.attempt+1,range:range(s.queue),
+      moved:row.ok&&row.id!==row.target})
+  }
+  s.round='rebuild'
+  showResult()
+}
+function startRound(round){
+  const s=data.run
+  const order=ids(lesson.length)
+  s.queue=round==='meaning' ? order : shuffled(order)
+  s.pos=0
+  s.round=round
+  s.results=[]
+  preparePrompt()
+}
+function preparePrompt(){
+  const s=data.run
+  s.input=''
+  s.effort=''
+  s.choices=[]
+  if(s.round==='choice'){
+    const i=s.queue[s.pos]
+    const others=shuffled(ids(lesson.length).filter(id=>id!==i)).slice(0,3)
+    s.choices=shuffled([i,...others])
+  }
+  enter('prompt')
+}
+function submitAnswer(action){
+  const s=data.run
+  const id=s.queue[s.pos]
+  const [ja,en]=lesson[id]
+  const meaning=s.round==='meaning'||s.round==='choice'
+  const answer=action==='skip'?'':s.input
+  const ok=meaning?lesson[id].slice(1).some(m=>norm(m)===norm(answer)):norm(ja)===norm(answer)
+  const retry=s.pos>=lesson.length
+  const kind=retry?'retry':s.round
+  const effort=action==='skip'?'Forgot':s.effort
+  const ms=consume()
+  observe(id,kind,ms,{ok,effort,answer})
+  s.results.push({ok,id,answer,kind,effort})
+  if(s.method==='Adaptive' && s.round==='spelling' && (!ok||effort==='Hard')){
+    s.queued=!retry && delayedRetry(s.queue,s.pos,id)
+    enter('correction')
+  }else advancePrompt()
+}
+function advancePrompt(){
+  const s=data.run
+  if(++s.pos===s.queue.length) showResult()
+  else preparePrompt()
+}
+function roundTitle(s){
+  return s.round==='rebuild'?`Words ${range(s.queue)}`:tasks[s.round]
+}
+function showResult(){
+  const s=data.run
+  s.summary.push({title:roundTitle(s),right:s.results.filter(row=>row.ok).length,n:s.results.length})
+  enter('feedback')
+}
+function advanceResult(){
+  const s=data.run
+  const items=[...new Set(s.results.map(r=>r.id))]
+  const ms=consume()/items.length
+  for(const i of items) observe(i,'feedback',ms)
+  if(s.round==='rebuild'){
+    if(s.missing.length){
+      s.attempt++
+      learnSet(s.missing,true)
+    }else nextStep()
+  }else if(s.round==='choice') startRound('meaning')
+  else if(s.round==='meaning') startRound('spelling')
+  else finishSession(true)
+}
+function finishSession(complete){
+  const s=data.run
+  data.sessions.push({id:s.id,at:Date.now(),method:s.method,name:s.name,count:lesson.length,
+    ms:s.total,complete,newList:complete&&!s.repeated.some(Boolean)&&s.method!=='Review',
+    summary:s.summary})
+  data.run=null
+  screen='summary'
+}
+function dueNow(){
+  return records.filter(r=>r.due!==null && r.due<=Date.now()).sort((a,b)=>a.due-b.due)
+}
+
+function topBar(){
+  const nav=['Today','Library','Progress'].map(name=>{
+    const id=name.toLowerCase()
+    return `<button data-act="${id}" ${screen===id?'aria-current="page"':''}>${name}</button>`
+  }).join('')
+  const tools=data.run ? (screen==='paused'?'Paused':button('pause','Ⅱ  Pause','secondary')) : `<nav>${nav}</nav>`
+  return `<header><div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><circle fill="#b5482d" cx="16" cy="16" r="16"/><path fill="#fff9e9" d="M5 9q6 0 10 4v12q-4-4-10-4zm22 0q-6 0-10 4v12q4-4 10-4z"/></svg>Japanese Learning App</div>${tools}</header>`
+}
+function today(){
+  const due=dueNow()
+  const selected=data.lists[data.selected]
+  const plan=practicePlan(data.count,data.method)
+  const estimateTime=estimate(data.sessions,data.method,data.count)
+  const lengths=[...new Set([2,6,12,selected.words.length])].filter(n=>n<=selected.words.length)
+  const upcoming=records.map(r=>r.due).filter(Boolean).sort((a,b)=>a-b)
+  const review=due.length ? `<section class="note line"><div><strong>${due.length} ${due.length===1?'word':'words'} due</strong><p>Try recalling the kana before seeing the answers.</p></div>${primary('review','Review now')}</section>`:
+    upcoming.length?`<div class="note">Next kana check · ${date(upcoming[0])}</div>`:''
+  return `${review}<div class="hero"><section>${marker('Vocabulary practice')}
+    <h1>${escapeText(selected.name)}</h1><p>Learn in small groups, rebuild each pair from memory and test your recall over time.</p>
+    <div class="actions">${primary('start','Start lesson')}<span>${data.count} words · ${data.method}</span></div>
+    </section>${document.querySelector('#scene').innerHTML}</div>
+    <div class="columns"><section class="card"><h2>Study plan</h2>
+    <label>Word list<select id="list">${data.lists.map((l,i)=>option(i,l.name,i===data.selected)).join('')}</select></label>
+    <label>Words from the start<select id="length">${lengths.map(n=>option(n,n+' words',data.count===n)).join('')}</select></label>
+    ${Object.entries(strategies).map(([method,hint])=>`<label class="choice"><input type="radio" name="mode" value="${method}" ${data.method===method?'checked':''}><span><strong>${method}</strong><small>${hint}</small></span></label>`).join('')}
+    ${button('new','+ Add vocabulary','secondary')}</section>
+    <section class="card"><h2>Today’s workload</h2>
+    <div class="line"><strong class="count serif">${plan.reduce((sum,p)=>sum+p.items.length,0)}</strong>
+    <span class="tag">${plan.length} checkpoints</span></div>
+    <p class="small">Pair recalls before corrections</p>
+    <div class="rail">${plan.map(s=>`<span>${range(s.items)}</span>`).join('')}</div>
+    <p>Finish with recognition, typed meanings and shuffled kana recall.</p><hr>
+    <strong>Estimated practice time</strong><p>${estimateTime?
+      `${minutes(estimateTime.median)} typical · ${minutes(estimateTime.min)}–${minutes(estimateTime.max)} across ${estimateTime.n} fresh lessons of this size and method.`:
+      'Available after two completed lessons with fresh words, the same method and the same size.'}</p>
+    <hr><strong>After the lesson</strong><p>Return after 24 hours and again around day seven. Later intervals adapt to your answers.</p></section></div>`
+}
+function library(){
+  return `${marker('Library')}<div class="line"><h1>Your word lists</h1>${primary('new','Add words')}</div>
+    ${data.lists.map((l,i)=>`<div class="card line"><div><h2>${escapeText(l.name)}</h2>
+    <p>${l.words.length} words · ${l.words.filter(w=>records.some(r=>r.key===wordKey(w))).length} started</p></div>
+    ${button('use-'+i,'Choose list','secondary')}</div>`).join('')}
+    <p>Open a list to set up a lesson. Answers stay hidden until study begins.</p>`
+}
+function editor(){
+  return `<section class="focus">${marker('Library')}<h1>Add vocabulary</h1>
+    <form class="card"><label>List name<input id="name" type="text" maxlength="60" placeholder="Week 1"></label>
+    <label>Kana and English, one pair per line<textarea id="pairs" rows="9" placeholder="ねこ, cat&#10;いぬ, dog"></textarea></label>
+    <p>Enter 2–30 pairs. Use commas or tabs. Add alternate meanings after the first, e.g. いえ, house, home.</p>
+    <p class="bad" id="error" role="alert"></p><div class="actions">${primary('add','Save list')}${button('library','Cancel')}</div></form></section>`
 }
 function learn(){
- const [ja,en]=lesson[queue[pos]]
- return marker((repair?'Repair':'Learn')+' &nbsp; / &nbsp; '+(pos+1)+' of '+queue.length)+'<h1>'+(reveal===1?'Say both from memory':reveal===2?'Check your recall':repair?'Practise the missed word':'Read the word aloud')+'</h1>'+
- '<p>'+(repair?'You’ll retry words '+range(steps[step].items)+' after this.':'Start with the Japanese, then say the English meaning.')+'</p><div class="card study center">'+(reveal===1?'<span class="serif big">Can you recall both sides?</span>':'<div lang="ja" class="jp">'+ja+'</div><span class="big serif">'+en+'</span>')+'</div><div class="actions">'+(reveal===0?main('hide','Hide word'):reveal===1?main('show','Show answer'):main('next',pos+1===queue.length?'Rebuild from memory':'Next word')+btn('hide','Try again','secondary'))+'</div>'
+  const s=data.run
+  const [ja,en]=lesson[s.queue[s.pos]]
+  const title=s.phase===1?'Say both from memory':s.phase===2?'Check your recall':s.repair?'Practise the missed word':'Read the word aloud'
+  const help=s.repair?(s.method==='Adaptive'?'Practise this word, then continue to the next task.':`Retry words ${range(s.plan[s.step].items)} after practising the misses.`):'Start with the Japanese, then say the English meaning.'
+  return `${marker(`${s.repair?'Correction':'Learn'} · ${s.pos+1} of ${s.queue.length}`)}<h1>${title}</h1><p>${help}</p>
+    <div class="card study center">${s.phase===1?'<span class="serif big">Can you recall both sides?</span>':
+      `<div lang="ja" class="jp">${escapeText(ja)}</div><span class="big serif">${escapeText(en)}</span>`}</div>
+    <div class="actions">${primary('card',['Hide word','Show answer',s.pos+1===s.queue.length?'Continue':'Next word'][s.phase])}
+    ${s.phase===2?button('again','Try again','secondary'):''}</div>`
+}
+function field(i,side,caption,value){
+  return `<label><small>${caption}</small><input type="text" lang="${side?'en':'ja'}" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="120"
+    data-row="${i}" data-col="${side}" value="${escapeText(value)}" aria-label="${caption} ${i+1}"></label>`
 }
 function rebuild(){
- page='rebuild';round='rebuild';queue=steps[step].items;rows=queue.map(()=>['','']);needsConfirm=false
+  const s=data.run
+  return `${marker(`Rebuild · Check ${s.step+1} of ${s.plan.length}`)}<h1>Words ${range(s.queue)}</h1>
+    <p>Enter both sides in any order. Submit the entire set to see feedback.</p>
+    <form class="card">${s.queue.map((id,i)=>`<div class="fields"><span>${id+1}</span>${field(i,0,'Japanese · kana',s.rows[i][0])}${field(i,1,'English',s.rows[i][1])}</div>`).join('')}
+    ${s.confirmBlank?'<p class="note" role="alert">Submit empty fields as missed or keep typing.</p>':''}
+    <div class="actions">${primary('check',s.confirmBlank?'Submit with blanks':'Check answers')}</div></form>`
 }
-function field(i,side,label){
- return '<label><small>'+label+'</small><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" lang="'+(side?'en':'ja')+'" data-row="'+i+'" data-col="'+side+'" value="'+escapeText(rows[i][side])+'" aria-label="'+label+' '+(i+1)+'"></label>'
+function promptView(){
+  const s=data.run
+  const [ja,en]=lesson[s.queue[s.pos]]
+  const choice=s.round==='choice'
+  const english=choice||s.round==='meaning'
+  const title=choice?'Choose the meaning':english?'Recall the meaning':'Write the Japanese'
+  const options=s.choices.map(id=>`<label class="choice"><input type="radio" name="pick" value="${id}" ${s.input===lesson[id][1]?'checked':''}>${escapeText(lesson[id][1])}</label>`).join('')
+  return `${marker(`${roundTitle(s)} · ${s.pos+1} of ${s.queue.length}`)}<h1>${title}</h1>
+    <progress value="${s.pos}" max="${s.queue.length}" aria-label="Answers saved"></progress>
+    <div class="card"><div class="center ${english?'jp':'serif big'}" lang="${english?'ja':'en'}">${escapeText(english?ja:en)}</div>
+    <hr>${choice?options:field(0,english?1:0,english?'English':'Japanese · kana',s.input)}
+    <fieldset><legend>How did that feel? · optional</legend>
+    ${['Hard','Okay','Easy'].map(v=>`<label><input type="radio" name="effort" value="${v}" ${s.effort===v?'checked':''}> ${v}</label>`).join('')}</fieldset>
+    <div class="actions">${primary('commit','Submit')}${button('skip','I forgot','secondary')}</div>
+    <p role="alert" id="error" class="bad"></p></div>`
 }
-function rebuildView(){
- return marker('Rebuild &nbsp; / &nbsp; Check '+(step+1)+' of '+steps.length)+'<h1>Words '+range(queue)+'</h1><p>Fill in both sides from memory. Start in either column. Correct pairs count in any order.</p><form class="card">'+queue.map((i,j)=>'<div class="fields"><span>'+(i+1)+'</span>'+field(j,0,'Japanese · kana')+field(j,1,'English')+'</div>').join('')+
- (needsConfirm?'<div role="alert" class="note">Some fields are empty. Submit to count them as missed, or keep typing.</div>':'')+'<div class="actions">'+main('submit',needsConfirm?'Submit with blanks':'Check my answers')+'</div></form>'
-}
-function shuffled(n){
- const a=ids(n)
- for(let i=n-1;i>0;i--){
-   const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]
- }
- if(a.every((x,i)=>x===i))a.reverse()
- return a
-}
-function startRound(k){
- round=k;page='round';pos=0;queue=k==='meaning'?ids(size):shuffled(size)
- rows=queue.map(()=>['',''])
-}
-function title(){
- return round==='rebuild'?'Words '+range(queue):round==='meaning'?'Japanese → English':round==='spelling'?'English → kana':round==='day1'?'Simulated day 1':'Simulated day 7'
-}
-function roundView(){
- const en=round==='meaning',i=queue[pos]
- return marker(title()+' &nbsp; / &nbsp; '+(pos+1)+' of '+queue.length)+'<h1>'+(en?'Recall the meaning':'Write the Japanese')+'</h1><p>Results appear after the last word.</p><progress value="'+pos+'" max="'+queue.length+'" aria-label="Answers saved"></progress><div class="card"><div class="center '+(en?'jp':'serif big')+'" lang="'+(en?'ja':'en')+'">'+lesson[i][en?0:1]+'</div><hr>'+field(pos,en?1:0,en?'English':'Japanese · kana')+
- '<div class="actions">'+main('commit',pos===queue.length-1?'Finish round':'Next prompt')+btn('skip','I forgot','secondary')+'</div><p role="alert" id="empty"></p></div>'
-}
-function check(){
- const kind=round==='rebuild'?'rebuild':round==='meaning'?'meaning':'spelling'
- results=grade(queue,rows,kind)
- const right=results.filter(r=>r.ok).length
- const name=title()
- history.push({name,right,total:queue.length})
- page='feedback'
-}
-function misses(){
- return queue.filter(i=>!results.some(r=>r.matched===i))
+function correction(){
+  const s=data.run
+  const result=s.results.at(-1)
+  const [ja,en]=lesson[result.id]
+  return `${marker('Adaptive practice')}<h1>${result.ok?'Correct with effort':'Take another look'}</h1>
+    <div class="card study center"><div class="jp" lang="ja">${escapeText(ja)}</div><span class="big">${escapeText(en)}</span></div>
+    <p>Your answer · ${escapeText(result.answer||'Skipped')}</p><p>${s.queued?'Try this one again after two other words.':'The next scheduled check will give you another try.'}</p>
+    <div class="actions">${primary('continue','Continue')}</div>`
 }
 function feedback(){
- const missing=misses(),isSet=round==='rebuild'
- const swapped=results.filter(r=>r.ok&&r.matched!==r.target).length
- const label=isSet?(missing.length?'Practise misses':step+1<steps.length?'Continue':'Check meanings'):round==='meaning'?'Check spelling':'See summary'
- let left=0
- return marker(title()+' &nbsp; / &nbsp; Results')+'<h1>'+(queue.length-missing.length)+' of '+queue.length+' correct</h1>'+
- (swapped?'<div class="note">'+swapped+' correct '+(swapped===1?'pair was':'pairs were')+' in a different position. You earned full credit for each.</div>':'')+
- '<p>'+(missing.length?(isSet?'Review the missed words, then retry this range.':'Compare your answers below. Your first attempt stays on record.'):'All answers matched the sample list.')+'</p>'+
- '<div class="card">'+results.map((r,i)=>{
-   const id=r.ok?r.matched:missing[left++]
-   const [ja,en]=lesson[id]
-   const entered=round==='meaning'?r.en||'Blank':isSet?(r.ja||'Blank')+' · '+(r.en||'Blank'):r.ja||'Blank'
-   return '<div class="result"><div class="line"><strong class="'+(r.ok?'good':'bad')+'">'+(r.ok?'✓ Correct':'× Missed')+'</strong><small>'+(isSet?'Row ':'Prompt ')+(i+1)+'</small></div><div>'+escapeText(entered)+'</div><p>'+(isSet&&!r.ok?'Missing pair':'Model')+' &nbsp; <b lang="ja">'+ja+'</b> · '+en+'</p></div>'
- }).join('')+'</div><div class="actions">'+main('advance',label)+'</div>'
+  const s=data.run
+  const count=s.summary.at(-1)
+  const paired=s.round==='rebuild'
+  const moved=paired?s.results.filter(row=>row.ok&&row.id!==row.target).length:0
+  return `${marker(count.title)}<h1>${count.right} of ${count.n} correct</h1>
+    ${moved?`<p>${moved} in a different position. Full credit for each correct pair.</p>`:''}
+    <div class="card">${s.results.map(r=>{
+      const [ja,en]=lesson[r.id]
+      const written=paired?[r.ja||'Blank',r.en||'Blank'].join(' · '):r.answer||'Skipped'
+      return `<div class="result"><strong class="${r.ok?'good':'bad'}">${r.ok?'✓ Correct':'× Missed'}${r.kind==='retry'?' · Retry':''}</strong>
+      <div>${escapeText(written)}</div><p>${paired&&!r.ok?'Missing pair':'Model'} · <b lang="ja">${escapeText(ja)}</b> · ${escapeText(en)}</p></div>`
+    }).join('')}</div><div class="actions">${primary('advance',paired&&s.missing.length?'Practise misses':'Continue')}</div>`
 }
 function summary(){
- const rounds=history.filter(h=>!h.name.startsWith('Words'))
- return marker('At the tea shop &nbsp; / &nbsp; '+(full?'Full':'Short'))+'<h1>'+(reviews===2?'Walkthrough complete':'Lesson complete')+'</h1><p>These follow-up checks simulate a return visit. Your scores here measure immediate recall only.</p><div class="card" style="margin-top:20px">'+rounds.map(h=>'<div class="word"><span>'+h.name+'</span><strong>'+h.right+' / '+h.total+'</strong></div>').join('')+'</div><div class="actions">'+(reviews<2?main('jump','Simulate day '+(reviews===0?'1':'7')):'')+btn('progress','View all attempts','secondary')+btn('reset','New walkthrough')+'</div>'
+  const session=data.sessions.at(-1)
+  return `${marker(escapeText(session.name)+' · '+session.method)}<h1>${session.complete?'Session complete':'Session ended'}</h1>
+    <p>${duration(session.ms)} active · ${session.count} words assigned</p>
+    <div class="card">${session.summary.map(s=>`<div class="word"><span>${s.title}</span><strong>${ratio(s)}</strong></div>`).join('')||'No completed rounds.'}</div>
+    <p>See first attempts, retries and your upcoming checks in Progress.</p><div class="actions">${primary('progress','See progress')}${button('today','Today')}</div>`
+}
+
+function effortSummary(record){
+  const recent=record.events.filter(e=>drills.includes(e.kind)).slice(-5)
+  if(!recent.length) return 'Awaiting first attempt'
+  const misses=recent.filter(e=>!e.ok).length
+  const hard=recent.filter(e=>e.effort==='Hard').length
+  const easy=recent.filter(e=>e.effort==='Easy').length
+  const description=misses>=2?'Needs practice':misses?'Recent miss':hard?'Recalled with effort':easy>=2?'Feels easy':'Correct so far'
+  return `${description} · ${recent.length-misses}/${recent.length} recent`
+}
+function learningCost(records,method){
+  const cohort=records.filter(r=>r.method===method)
+  const passed=cohort.map(r=>{
+    const first=r.milestones.find(m=>m.label==='Recalled after 24h+')
+    if(first && r.events.slice(0,first.contacts).every(e=>e.method===method && !e.repeated))return first
+  }).filter(Boolean)
+  const typical=key=>passed.length?median(passed.map(m=>m[key])):null
+  return {started:cohort.length,passed:passed.length,tries:typical('tries'),
+          contacts:typical('contacts'),time:typical('active')}
+}
+function methodCard(method){
+  const c=weekComparison(records,method)
+  if(!c.total) return ''
+  const cost=learningCost(records,method)
+  const sessions=data.sessions.filter(s=>s.method===method&&s.complete)
+  const minutesSpent=sessions.reduce((sum,s)=>sum+s.ms,0)
+  return `<section class="card"><h2>${method}</h2><p>${c.total} words started · ${sessions.length} lessons completed in ${duration(minutesSpent)}</p>
+    <h3>First correct kana after 24h+ away</h3>
+    <p>${cost.passed} of ${cost.started} words reached this point without restarting a lesson.</p>
+    ${cost.passed?`<p class="small">Medians for those words through that answer, across all exercises</p>
+      <div class="metrics">${label('Attempts',cost.tries)}${label('Contacts',cost.contacts)}${label('Active time',duration(cost.time))}</div>`:''}
+    <h3>Recall at one week</h3>
+    <div class="metrics">${label('Week checks',`${c.tested}/${c.total}`)}
+    ${label('Day 7 correct',c.n?`${c.right}/${c.n}`:'—')}
+    ${label('Per 10 min',c.efficiency===null?'—':c.efficiency.toFixed(1))}</div>
+    <p class="small">${c.n?`${duration(c.time)} before the eligible checks. `:''}${c.tested-c.n} late or repeated-study results excluded.</p>
+    ${c.n>=6?`<div class="note">At this pace, about ${Math.round(10*c.right/c.n)} of 10 similar new words could be recalled on day seven. Based on ${c.n} checks.</div>`:
+      `<p class="small">A 10-word projection appears at 6 eligible checks.</p>`}</section>`
+}
+function progress(){
+  const due=dueNow()
+  const checks=records.filter(r=>r.lastReview)
+  const passed=checks.filter(r=>r.lastReview.ok)
+  if(!records.length)return `${marker('Progress')}<h1>Your learning history</h1><p>Study your first words to see contacts, effort and recall over time.</p><div class="actions">${primary('today','Choose a lesson')}</div>`
+  const list=records.map((r,i)=>`<button class="wordlink" data-act="word-${i}"><span><strong>${escapeText(r.word[1])}</strong>
+      <small>${effortSummary(r)}</small></span><span>${statusOf(r,Date.now())}
+      <small>${r.events.length} contacts · ${duration(r.active)} ›</small></span></button>`).join('')
+  return `${marker('Progress')}<h1>Your learning history</h1>
+    <div class="metrics card">${label('Words started',records.length)}${label('Last delayed check correct',checks.length?`${passed.length}/${checks.length}`:'—')}${label('Active time',duration(records.reduce((sum,r)=>sum+r.active,0)))}</div>
+    ${due.length?`<div class="note line">${due.length} due for review ${primary('review','Review now')}</div>`:''}
+    <h2>Word history</h2><p>Choose a meaning for its timeline. Recent accuracy covers up to five exercises.</p>
+    <section class="card">${list}</section>
+    <h2>How strategies compare</h2>
+    <p>Each word belongs to the method you tried first. Compare correct day-seven answers per ten prior active minutes, including earlier reviews.</p>
+    ${Object.keys(strategies).map(methodCard).join('')}
+    <details><summary>How to read this comparison</summary>
+      <p>Week checks count the first scheduled kana response at least seven days after your first kana attempt. The comparison includes responses from days 7 to 8 (168 to under 192 hours), after at least 24 hours away. Repeating a lesson or changing methods before the check excludes the word. Missing checks stay unscored.</p>
+      <p>Different lists, prior knowledge, incomplete lessons and practice outside the app can affect results. Forecasts assume similar material and practice habits. Use fresh lists of the same size to compare methods.</p></details>
+    <h2>Sessions</h2>${data.sessions.slice().reverse().map(s=>`<details><summary>${escapeText(s.name)} · ${s.method} · ${duration(s.ms)}</summary>
+      <p>${date(s.at)} · ${s.complete?'Completed':'Partial'} · ${s.count} assigned</p>
+      ${s.summary.map(x=>`<div class="word">${x.title}<strong>${ratio(x)}</strong></div>`).join('')}</details>`).join('')}`
+}
+function wordView(){
+  const r=records[detailIndex]
+  const scored=r.events.filter(e=>drills.includes(e.kind))
+  const ratings=scored.filter(e=>e.effort && e.effort!=='Forgot')
+  const timed=scored.filter(e=>e.kind==='spelling' || e.kind==='review')
+  const last=timed.at(-1)
+  const details=r.events.map((event,i)=>{
+    const outcome=event.ok===undefined?'':event.ok?'Correct':'Missed'
+    const info=[outcome,event.effort,event.moved?'Different row':'',event.range?`Set ${event.range}`:''].filter(Boolean)
+    return `<div class="word"><span>${i+1}. ${tasks[event.kind]}<small>${date(event.at)} · ${event.method}</small></span>
+      <span>${info.join(' · ')}<small>${duration(event.ms)}${i?' · '+describeGap(event.at-r.events[i-1].at)+' since prior contact':''}</small></span></div>`
+  }).reverse().join('')
+  return `<section class="focus">${button('progress','← All words')}
+    <h1>${escapeText(r.word[1])}</h1><div class="line"><strong>${statusOf(r,Date.now())}</strong><span class="tag">${effortSummary(r)}</span></div>
+    <p>${r.due?`Next kana check · ${date(r.due)}`:'Finish a kana round to schedule a check.'}</p>
+    ${r.lastReview?`<p>Latest delayed answer · ${r.lastReview.ok?'correct':'missed'} after ${describeGap(r.gap)} away. ${r.successes} delayed successes.</p>`:''}
+    <div class="metrics card">${label('Contacts',r.events.length)}${label('Attempts',r.tries)}${label('Misses',r.misses)}${label('Active time',duration(r.active))}</div>
+    <h2>What it took</h2>
+    <section class="card">${r.milestones.map(m=>`<div class="result"><strong>${m.label}</strong><small>${date(m.at)}</small>
+      <p>${m.contacts} contacts · ${m.tries} attempts · ${m.misses} misses · ${duration(m.active)}</p></div>`).join('')||'<p>Your first success in each skill will appear here.</p>'}</section>
+    <h2>Accuracy by exercise</h2>
+    <section class="card">${drills.map(k=>`<div class="word">${tasks[k]}<strong>${ratio(r.skills[k])}</strong></div>`).join('')}
+    <p class="small">${ratings.length?`Effort ratings · ${r.hard} hard, ${ratings.length-r.hard-r.easy} okay, ${r.easy} easy.`:'No effort ratings yet.'}</p>
+    ${last?`<p class="small">Latest kana response · ${duration(last.ms)} including typing and rating.</p>`:''}</section>
+    <h2>Contact history</h2>
+    <details><summary>What counts as a contact?</summary><p>One completed study display, reveal, correction, answer review or target attempt counts once. Choice distractors and extra glances are excluded. Group time is divided equally across targets. Time pauses when the app is hidden or paused.</p>
+    <p>Order changes earn full credit for intact pairs. Success after a hint remains practice. Only a scheduled typed kana answer after time away measures delayed recall.</p></details>
+    <section class="card">${details}</section>${button('progress','← All words','secondary')}</section>`
+}
+
+function paused(){
+  return `<div class="focus">${marker(escapeText(data.run.name))}<h1>Session saved</h1><p>Your current step and answers are on this device.</p>
+    <div class="actions">${primary('resume','Resume')}${button('stop','End session')}</div></div>`
 }
 function render(focus=true){
- const home=['today','library','progress'].includes(page)
- const body=({today,library,progress,learn,rebuild:rebuildView,feedback,round:roundView,paused:()=>marker('Session paused')+'<h1>Ready when you are</h1><p>Answers are covered. Your draft will stay here while this page is open.</p><div class="actions">'+main('resume','Resume')+btn('exit','End walkthrough')+'</div>'})[page]()
- app.innerHTML=header(home)+'<main class="'+(home?'':'focus')+'">'+body+'</main><footer><span>Preview · Sample words only</span><span>Reloading clears this walkthrough</span></footer>'
- if(focus){
-   const h=app.querySelector('h1');h.tabIndex=-1;h.focus({preventScroll:true});window.scrollTo(0,0)
- }
+  const pages={today,library,progress,word:wordView,new:editor,learn,rebuild,prompt:promptView,feedback,
+               correction,summary,paused}
+  const screenBody=pages[screen]()
+  app.innerHTML=topBar()+`<main class="${data.run?'focus':''}">${screenBody}</main>
+    <footer><span>Saved on this device</span><span>Japanese Learning App · 0.2.0</span></footer>`
+  if(focus){
+    const h=app.querySelector('h1')
+    h.tabIndex=-1
+    h.focus({preventScroll:true})
+    window.scrollTo(0,0)
+  }
+  clock=data.run && screen!=='paused'?performance.now():0
+}
+function handle(action){
+  const s=data.run
+  if(['today','progress','library','new'].includes(action))screen=action
+  else if(action.startsWith('word-')){
+    detailIndex=Number(action.slice(5))
+    screen='word'
+  }else if(action.startsWith('use-')){
+    data.selected=Number(action.slice(4))
+    data.count=data.lists[data.selected].words.length
+    screen='today'
+  }else if(action==='add'){
+    const name=document.getElementById('name').value.trim()
+    try{
+      if(!name || data.lists.some(l=>norm(l.name)===norm(name))) throw Error('Choose a unique name for this list.')
+      const words=parseWords(document.getElementById('pairs').value)
+      data.selected=data.lists.push({name,words})-1
+      data.count=words.length
+      screen='today'
+    }catch(error){
+      document.getElementById('error').textContent=error.message
+      return false
+    }
+  }else if(action==='start'){
+    const selected=data.lists[data.selected].words.slice(0,data.count).map(wordKey)
+    if(dueNow().some(r=>selected.includes(r.key)) && !confirm('These words have a due check. Studying now postpones the check and affects the comparison. Continue?'))return false
+    start(null)
+  }else if(action==='review'){
+    const due=dueNow().slice(0,30)
+    if(due.length) start(due)
+    else screen='today'
+  }else if(action==='pause')screen='paused'
+  else if(action==='resume')screen=s.page
+  else if(action==='stop'){
+    if(!confirm('End this session? Completed exercises stay in your history. The unfinished step will close.'))return false
+    finishSession(false)
+  }else if(action==='card')finishCard()
+  else if(action==='again'){
+    observe(s.queue[s.pos],'reveal',consume())
+    s.phase=1
+  }else if(action==='check')checkRebuild()
+  else if(action==='commit'||action==='skip'){
+    if(action==='commit'&&!norm(s.input)){
+      document.getElementById('error').textContent='Give an answer or choose “I forgot”.'
+      return false
+    }
+    submitAnswer(action)
+  }else if(action==='advance')advanceResult()
+  else if(action==='continue'){
+    observe(s.queue[s.pos],'repair',consume())
+    advancePrompt()
+  }
+  return true
 }
 app.addEventListener('submit',e=>e.preventDefault())
-app.addEventListener('change',e=>{
- const t=e.target
- if(t.id==='length'||t.name==='mode'){
-   if(t.id==='length')size=Number(t.value);else full=t.value==='Full'
-   render(false);app.querySelector(t.id?'#length':'input:checked').focus({preventScroll:true})
- }
-})
 app.addEventListener('input',e=>{
- const t=e.target
- if(t.dataset.row!==undefined)rows[+t.dataset.row][+t.dataset.col]=t.value
+  if(!ready || busy)return
+  const t=e.target,s=data.run
+  if(!s)return
+  if(t.dataset.row!==undefined){
+    if(screen==='rebuild')s.rows[+t.dataset.row][+t.dataset.col]=t.value
+    else s.input=t.value
+  }else if(t.name==='pick')s.input=lesson[+t.value][1]
+  else if(t.name==='effort')s.effort=t.value
+  else return
+  charge()
+  save()
 })
-app.addEventListener('click',e=>{
- const b=e.target.closest('[data-act]')
- if(!b)return
- const a=b.dataset.act
- if(['today','library','progress'].includes(a))page=a
- if(a==='start'){history=[];reviews=0;done=false;steps=plan(size,full);step=0;checkpoint()}
- if(a==='hide')reveal=1
- if(a==='show')reveal=2
- if(a==='next'){reveal=0;if(++pos===queue.length)rebuild()}
- if(a==='pause'){beforePause=page;page='paused'}
- if(a==='resume')page=beforePause
- if(a==='exit'||a==='reset'){
-  if(!confirm('Clear this walkthrough and start over?'))return
-  done=false;reviews=0;history=[];page='today'
- }
- if(a==='submit'){
-   if(!needsConfirm&&rows.some(r=>r.some(x=>!norm(x))))needsConfirm=true
-   else check()
- }
- if(a==='commit'||a==='skip'){
-   if(a==='skip')rows[pos]=['','']
-   else if(!norm(rows[pos][round==='meaning'?1:0])){document.getElementById('empty').textContent='Enter an answer or choose “I forgot”.';return}
-   if(++pos===queue.length)check()
- }
- if(a==='advance'){
-   if(round==='rebuild'){
-     const missed=misses()
-     if(missed.length)beginLearn(missed,true)
-     else if(++step<steps.length)checkpoint()
-     else startRound('meaning')
-   }else if(round==='meaning')startRound('spelling')
-   else{if(round==='day1'||round==='day7')reviews++;done=true;page='today'}
- }
- if(a==='jump')startRound(reviews?'day7':'day1')
- render()
+app.addEventListener('change',e=>{
+  if(!ready||busy)return
+  const t=e.target
+  if(t.id==='list'){
+    data.selected=Number(t.value)
+    data.count=data.lists[data.selected].words.length
+  }else if(t.id==='length')data.count=Number(t.value)
+  else if(t.name==='mode')data.method=t.value
+  else return
+  save()
+  render(false)
+  app.querySelector(t.id?'#'+t.id:'input:checked').focus({preventScroll:true})
 })
-render(false)
+app.addEventListener('click',async e=>{
+  const b=e.target.closest('[data-act]')
+  if(!b || !ready || busy || e.detail>1)return
+  charge()
+  if(!handle(b.dataset.act))return
+  busy=true
+  clock=0
+  try{
+    await save()
+    if(document.hidden && data.run)screen='paused'
+    render()
+  }catch(error){
+    if(ready)fail(error)
+  }finally{busy=false}
+})
+function cover(){
+  if(!ready || busy || !data.run || screen==='paused')return
+  charge()
+  screen='paused'
+  save()
+  render(false)
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)cover()
+  else if(ready && !busy && screen==='today')render(false)
+})
+window.addEventListener('pagehide',cover)
+const ticker=setInterval(()=>{
+  if(!ready || busy || document.hidden)return
+  if(data.run && screen!=='paused'){
+    charge()
+    save()
+  }else if(screen==='today' && !app.contains(document.activeElement))render(false)
+},15000)
+app.textContent='Opening your study history…'
+openStorage()
 </script>
 </html>
 

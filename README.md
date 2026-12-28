@@ -1,6 +1,28 @@
 # Japanese Learning App
 
-Practise recalling Japanese and English together, then check each direction separately. The offline 0.1.0 preview includes a tea shop lesson with 2, 6 or 12 words, two cumulative schedules and retries. Progress lasts for the current session. The day-one and day-seven buttons simulate later checks.
+Practise recalling Japanese and English together, then check each direction separately. Version 0.2.0 saves lessons and word histories offline on this device. Start with the tea shop lesson or add 2–30 pairs in Library. Enter one pair per line, for example `おちゃ, tea, green tea`. Additional meanings are accepted as alternatives. Use a Japanese keyboard to type kana.
+
+## Three ways to practise
+
+- **Full** rebuilds a growing list after each pair. After a mistake, practise the missing words and repeat the entire checkpoint.
+- **Short** combines some checkpoints and keeps the same whole-checkpoint retry rule.
+- **Adaptive** uses the shorter plan and practises just the missed pairs after a failed checkpoint. In the kana round, a miss or Hard rating triggers a correction and up to one extra attempt after two distinct intervening words, if available.
+
+Each plan ends with recognition, typed English and shuffled typed kana. Correct pairs in different rows get full credit. Come back to Today for scheduled English-to-kana checks. The first check is due after 24 hours away. An ordinary success aims for the one-week mark from the first kana attempt. A miss or Hard review brings the word back after a day. After week one, ordinary successes double the interval within 7–60 days. A new recorded contact always allows at least 24 hours before another scheduled check.
+
+These are experimental schedules. [Research on spacing in second-language learning](https://onlinelibrary.wiley.com/doi/full/10.1111/lang.12479) motivates delayed practice. [Research on retrieval direction](https://www.jstage.jst.go.jp/article/katejournal/30/0/30_11/_article/-char/en) motivates separate scores for meaning and form. [Adaptive scheduling research](https://pubmed.ncbi.nlm.nih.gov/27123574/) motivates testing an individual retry rule. These studies do not establish the best timing, list order or retry count for this app.
+
+## Reading Progress
+
+Select a meaning for its timeline. Each completed study display, reveal, correction, feedback display or scored attempt counts as a contact with the target. Attempts are a subset of contacts. Unsubmitted mental guesses, distractors and outside practice are uncounted. The timer excludes pauses and hidden time but can include idle or typing time. Shared screens divide time equally across targets. Histories combine the same kana and primary meaning across lists.
+
+Milestones preserve the work spent up to each first success, even after a later miss. A correct day-seven answer can follow a day-one review. A separate milestone requires seven full days away. Ratings describe perceived effort. The tests measure recall of these pairs, with no assessment of conversation, listening or use in sentences.
+
+To compare methods, rotate fresh, similarly difficult lists of equal size. Do scheduled checks before restudying. Compare the share reaching delayed success alongside median attempts for those who succeeded. The efficiency measure divides correct eligible week answers by prior active time for all eligible words, including misses, in ten-minute units. Eligibility requires a first week check 168 to under 192 hours after first kana practice, at least 24 hours away and no repeat lesson before the check. Late checks still appear in the history. Missing checks remain unknown.
+
+Today estimates session time from two or more completed fresh lessons of the same size and method. Progress projects week recall for ten similar words from six or more eligible checks per method. These are descriptive estimates. Small samples, pre-existing knowledge, skipped reviews and differences between lists can change the results.
+
+Study data stays in local IndexedDB storage. There is no cloud sync. Clearing app or site data or uninstalling can erase the history. The previous preview kept no durable records to import.
 
 ## Android 8 and later
 

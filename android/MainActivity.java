@@ -51,7 +51,7 @@ public final class MainActivity extends Activity {
             public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
                 new AlertDialog.Builder(MainActivity.this)
                     .setMessage(message)
-                    .setPositiveButton("Start over", (dialog, which) -> result.confirm())
+                    .setPositiveButton("Continue", (dialog, which) -> result.confirm())
                     .setNegativeButton("Cancel", (dialog, which) -> result.cancel())
                     .setOnCancelListener(dialog -> result.cancel()).show();
                 return true;
