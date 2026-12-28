@@ -77,3 +77,32 @@ assert.equal(estimate([],'Adaptive',6),null)
 const times=[12000,20000].map(ms=>({ms,newList:true,method:'Adaptive',count:6}))
 assert.equal(estimate(times,'Adaptive',6).median,16000)
 console.log('Personal lists, spacing, delayed results, milestones and estimates passed.')
+
+const decks=vm.runInNewContext(rules+'\n({genki,nativeReadings,installLessons,acceptsKana,matchesMeaning})')
+const state={lists:[{name:'Custom',words:[tea,water]}],selected:0,run:{words:[tea,water]}}
+decks.installLessons(state)
+decks.installLessons(state)
+assert.equal(state.lists.length,18)
+assert.equal(state.lists[state.selected].name,'Custom')
+assert.equal(state.run.words[0],tea)
+for(const [index,chapter] of decks.genki.entries()){
+    const words=chapter.groups.flatMap(group=>group.words)
+    assert.equal(words.length,[67,57,56][index])
+    assert.equal(new Set(words.map(w=>w[0])).size,words.length)
+    for(const {words} of chapter.groups){
+        assert(words.length>=2 && words.length<=30)
+        assert.equal(new Set(words.map(w=>w[1])).size,words.length)
+        for(const word of words){
+            assert(decks.acceptsKana(word[0],word[0]))
+            assert(decks.matchesMeaning(word,word[1],words))
+        }
+    }
+}
+assert(decks.acceptsKana('Tシャツ','ティーシャツ'))
+const credits=readFileSync('audio/README.md','utf8')
+assert.equal(decks.nativeReadings.size,102)
+for(const [reading,clip] of decks.nativeReadings){
+    assert(credits.split(/\r?\n/).some(line=>line.startsWith(clip+'.mp3 | ')&&line.endsWith('【'+reading+'】')))
+    assert(readFileSync('audio/'+clip+'.mp3').length>1000)
+}
+console.log('Lesson membership, upgrade, answer cues and pronunciation assets passed.')

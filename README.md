@@ -1,6 +1,14 @@
 # Japanese Learning App
 
-Practise recalling Japanese and English together, then check each direction separately. Version 0.2.0 saves lessons and word histories offline on this device. Start with the tea shop lesson or add 2–30 pairs in Library. Enter one pair per line, for example `おちゃ, tea, green tea`. Additional meanings are accepted as alternatives. Use a Japanese keyboard to type kana.
+Practise recalling Japanese and English together, then check each direction separately. Version 0.3.0 saves lessons and word histories offline on this device. Choose a topic in Library or add 2–30 pairs in Library. Enter one pair per line, for example `おちゃ, tea, green tea`. Additional meanings are accepted as alternatives. Use a Japanese keyboard to type kana.
+
+## Listening
+
+Choose Library → Lesson 1, 2 or 3 → Listen to browse a complete topic. Choose list opens the lesson settings. The 17 topics cover 180 study entries including recurring words. Use kana for input, with Tシャツ and ティーシャツ both accepted. Prompts let you replay the visible language. Model answers play both languages. Listening from Library is ungraded and may affect later recall.
+
+The lesson groups use independent glosses aligned with Genki I, third edition. References include the [publisher's changes](https://bookclub2.japantimes.co.jp/download/files/genki3/genki1_rev_tango_200225.pdf) and the [course outline](https://genki3.japantimes.co.jp/en/intro/). This is an independent companion.
+
+[Tofugu](https://www.tofugu.com) and [WaniKani](https://www.wanikani.com) provided the 102 native Japanese MP3s under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). See the [recording credits and original titles](audio/README.md). Android and the web version use device speech synthesis for other readings and English. Install local Japanese and English speech data for offline playback. A voice missing from the device may require a download in system settings.
 
 ## Three ways to practise
 
