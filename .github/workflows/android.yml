@@ -56,7 +56,7 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           tag="v$version"
           apk="JapaneseLearningGap-$version.apk"
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.draft and .tag_name == \"$tag\" and .target_commitish == \"codex-main\") | .id")
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.draft and .name == \"Japanese Learning Gap $version\" and .target_commitish == \"codex-main\") | .id")
           if [[ -z "$id" ]]; then
             echo "No signed draft awaiting publication for $tag"
             exit 0
@@ -73,4 +73,5 @@ jobs:
           grep -F "package: name='io.github.devdavinci.japaneselearninggap'" package.txt | grep -F "versionName='$version'"
           unzip -p "$apk" assets/index.html | cmp - index.html
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/codex-main" --jq .commit.sha)" = "$GITHUB_SHA"
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f target_commitish="$GITHUB_SHA" --silent
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" --silent
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$tag"
