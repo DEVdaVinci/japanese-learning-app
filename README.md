@@ -1,6 +1,26 @@
 # Japanese Learning App
 
-Practise recalling Japanese and English together, then check each direction separately. Version 0.3.0 saves lessons and word histories offline on this device. Choose a topic in Library or add 2–30 pairs in Library. Enter one pair per line, for example `おちゃ, tea, green tea`. Additional meanings are accepted as alternatives. Use a Japanese keyboard to type kana.
+Practise recalling Japanese and English together, then check each direction separately. Version 0.4.0 saves lessons and word histories on this device. Choose a topic in Library or add 2–30 pairs in Library. Enter one pair per line, for example `おちゃ, tea, green tea`. Additional meanings are accepted as alternatives. Use a Japanese keyboard to type kana.
+
+## Plan a lesson
+
+In Planner, choose a date and add topics or individual words in your preferred order. Save the day. To plan several days, set the word goal and number of calendar days, then choose **Fill from selected date**. This saves open dates in Genki order, skipping words already started or reserved by another plan. Stop at lesson boundaries is optional. Select any date to edit its words. Today's plan appears above the regular lesson. The daily limit of 30 is a product constraint. One-word plans skip multiple choice.
+
+Minutes per day is a planning aid. Once two new, completed fresh lessons are available, the planner divides your budget by median active time per word across up to ten recent lessons of the same method. It leaves the actual word target up to you. Exercise choices, list size and material can change the estimate.
+
+## Set up practice
+
+Choose **Today → Practice settings**. Guided practice starts with one typed meaning and one typed kana response. An optional spoken Japanese response goes between them. A previous difficult or missed kana answer adds another kana entry. A failed entry shows the pair and requires a retry. A missed checkpoint or test requires a separate correction with at least two successful answers, including typing the missed direction with the answer hidden. The original score stays in the history.
+
+Choose **Build my own** to configure first encounters and corrections independently. Each field specifies the prompt, answer and repeat count. Add as many fields as needed or add a single extra field after finishing a word. Written and spoken prompts use the opposite language. You can also show both sides or hide both. Audio-only and read-and-hear prompts play even with general autoplay off. The autoplay switch plays Japanese on model cards and the cue on questions. Blank recall stays silent.
+
+Rōmaji is an answer option during practice. Use `gakkou` for がっこう, `ko-hi-` for コーヒー and `n'` before a vowel for ん. The converter covers common spellings. Switch to kana for other forms. Blank-page checks, spelling and scheduled reviews still require kana. On the writing pad, draw with a stylus or finger and type your answer. Compare the strokes with the model yourself. Only the typed transcription is graded.
+
+### Speaking and privacy
+
+Tap **Speak** to request microphone access. Android 12 and later can use an installed [on-device recognizer](https://developer.android.com/reference/android/speech/SpeechRecognizer). If unavailable, use the typed fallback. On the web, [browser speech recognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition) may require a network service that receives audio. Only use Speak if comfortable with that service.
+
+Choose the transcript that matches what you said, re-record, or type instead. The app stores text alternatives and supplied confidence values locally, without saving recordings. Confidence describes the recognizer's guess. It cannot rate accent, pitch, or intelligibility to a human. Japanese matching handles kana and a limited set of kanji transcriptions. A valid reading may still be misheard or missing from the dictionary.
 
 ## Listening
 
@@ -22,7 +42,15 @@ These are experimental schedules. [Research on spacing in second-language learni
 
 ## Reading Progress
 
-Select a meaning for its timeline. Each completed study display, reveal, correction, feedback display or scored attempt counts as a contact with the target. Attempts are a subset of contacts. Unsubmitted mental guesses, distractors and outside practice are uncounted. The timer excludes pauses and hidden time but can include idle or typing time. Shared screens divide time equally across targets. Histories combine the same kana and primary meaning across lists.
+Select a meaning for its timeline. Completed study displays, answers, confirmations, corrections and feedback count as contacts. Library audio requests after study also count, even if playback fails. Previews before study exclude the word from fresh comparisons. Unsubmitted mental guesses, distractors and outside practice are uncounted. The timer excludes pauses, hidden time and inactivity beyond 60 seconds. Long reflection may be undercounted. Shared screens divide time equally across targets. Histories combine the same kana and primary meaning across lists.
+
+**Practice and later recall** compares first recognition and English responses within a lesson with the first scheduled kana prompt 24 to under 48 hours after the last lesson contact. Repeat study disqualifies the delayed comparison. Each group shows how many words were introduced and how many actually contributed to each score. Time per word uses the qualifying delayed sample. Only complete, fresh lessons started with the new timer qualify. Prior histories remain available. Session details show breaks and elapsed time. A matching wrong answer is a possible mix-up and can also be a typo.
+
+### Why count practice separately?
+
+[Karpicke and Roediger](https://pubmed.ncbi.nlm.nih.gov/18276894/) found a delayed benefit from continuing retrieval after a first success. [Nakata](https://www.cambridge.org/core/journals/studies-in-second-language-acquisition/article/abs/does-repeated-practice-make-perfect-the-effects-of-withinsession-repeated-retrieval-on-second-language-vocabulary-learning/F14BA8A576CD2563D14CEA46E35D842E) found that higher vocabulary test scores with more repetitions came at a time cost. [Rawson and Dunlosky](https://pubmed.ncbi.nlm.nih.gov/21707204/) found diminishing benefits of extra initial practice as later relearning increased in their conceptual learning tasks. A [second-language vocabulary experiment](https://eric.ed.gov/?id=EJ1404417) found advantages for spaced practice on delayed tests.
+
+These findings motivate checked answers, follow-up tests and comparison per unit of time. The app treats initial fluency and delayed performance separately. It makes no assumption about a fixed memory capacity, fatigue threshold or strength-times-duration equation. Guided counts, the idle cutoff and the comparison window are adjustable design choices in the code. Observed associations can reflect difficulty, prior exposure or self-selection. A useful next experiment would randomly assign an extra retrieval to half of comparable new words, balance position, and compare delayed success and time across all assigned words, reporting missing reviews separately.
 
 Milestones preserve the work spent up to each first success, even after a later miss. A correct day-seven answer can follow a day-one review. A separate milestone requires seven full days away. Ratings describe perceived effort. The tests measure recall of these pairs, with no assessment of conversation, listening or use in sentences.
 
@@ -30,7 +58,7 @@ To compare methods, rotate fresh, similarly difficult lists of equal size. Do sc
 
 Today estimates session time from two or more completed fresh lessons of the same size and method. Progress projects week recall for ten similar words from six or more eligible checks per method. These are descriptive estimates. Small samples, pre-existing knowledge, skipped reviews and differences between lists can change the results.
 
-Study data stays in local IndexedDB storage. There is no cloud sync. Clearing app or site data or uninstalling can erase the history. The previous preview kept no durable records to import.
+Study data stays in local IndexedDB storage. There is no cloud sync. Clearing app or site data or uninstalling can erase the history. Updating in place keeps the existing database.
 
 ## Android 8 and later
 
@@ -50,6 +78,8 @@ Open index.html locally or run the web lesson through Docker.
     docker run --rm -p 127.0.0.1:8080:8080 japanese-learning-app
 
 Visit http://127.0.0.1:8080/. Run `node check.mjs` with Node 22 or newer. For Android use Python 3, JDK 17 or 21 (JAVA_HOME) and Android SDK platform 35 with build-tools 34.0.0 (ANDROID_HOME). Run `python build.py` for build/unsigned.apk.
+
+For the optional mobile browser test, set `PLAYWRIGHT_CORE` to an installed playwright-core module path and `CHROME` to a Chromium executable. Set `PREVIOUS_HTML` to a local 0.3.0 index.html to test resuming a previous session. Run `node browser-check.cjs`. The test uses an isolated browser profile and simulated recognition results.
 
 ## Shipping an update
 

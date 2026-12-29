@@ -106,3 +106,63 @@ for(const [reading,clip] of decks.nativeReadings){
     assert(readFileSync('audio/'+clip+'.mp3').length>1000)
 }
 console.log('Lesson membership, upgrade, answer cues and pronunciation assets passed.')
+
+const practice = vm.runInNewContext(rules + `
+  let now=100, clock=100, lastAction=100, screen='learn'
+  const Date=globalThis.Date
+  const data={run:{elapsed:0,breaks:[],page:'learn'}}
+  ${script.slice(script.indexOf('let lastAction='),script.indexOf('function consume(')).replace('let lastAction=0','')}
+  ;({defaults,stepsFor,matchesStep,dayKey,generateDays,wordKey,suggestion,practiceGroups,byWord,
+    advance:ms=>{now+=ms; Date.now=()=>now},charge,data,pauseRun,resumeRun})`,{structuredClone})
+const {defaults,stepsFor,matchesStep,generateDays,wordKey,suggestion,practiceGroups,byWord}=practice
+const prefs=defaults()
+assert.equal(stepsFor(prefs,false).map(t=>t.mode).join(),'en,kana')
+assert.equal(stepsFor(prefs,true).at(-1).count,2)
+assert.equal(stepsFor({...prefs,speak:true},false)[1].mode,'sayJa')
+const custom={...prefs,guided:false,fix:[{mode:'kana',count:4,cue:'copy'}]}
+assert.equal(stepsFor(custom,true,'kana').at(-1).cue,'text')
+assert.equal(custom.fix.length,1)
+assert(matchesStep(tea,'roma','ocha',[tea]))
+assert(matchesStep(tea,'sayJa','お茶。',[tea]))
+assert(matchesStep([...tea,'green tea'],'sayEn','Green tea.',[tea]))
+assert(!matchesStep(tea,'kana','ocha',[tea]))
+assert(!matchesStep(tea,'roma','おちゃ',[tea]))
+assert(!matchesStep(tea,'sayJa','おちや',[tea]))
+for(const [ja,input] of [['がっこう','gakkou'],['コーヒー','ko-hi-'],['りゅうがくせい','ryuugakusei'],
+  ['しんぶん','shinbun'],['ほんや',"hon'ya"],['ティーシャツ','thi-shatsu'],['コンピューター','konpyu-ta-']]){
+  assert(matchesStep([ja],'roma',input,[]),input)
+}
+const genkiWords=decks.genki.flatMap(c=>c.groups.flatMap(g=>g.words))
+const scheduled=generateDays('2028-02-28',4,{...prefs,goal:25},[wordKey(genkiWords[0])],{'2028-02-29':[genkiWords[1]]})
+assert.equal(Object.keys(scheduled).join(),'2028-02-28,2028-03-01,2028-03-02')
+assert.equal(scheduled['2028-02-28'][0][0],genkiWords[2][0])
+assert.equal(scheduled['2028-03-02'].length,15)
+const whole=generateDays('2026-12-31',90,{...prefs,goal:25,boundary:false},[],{})
+assert.equal(whole['2027-01-02'].length,25)
+assert.equal(Object.values(whole).flat().length,new Set(genkiWords.map(wordKey)).size)
+assert.equal(suggestion(times,'Adaptive',1),null)
+const sessions=times.map((s,i)=>({...s,tracked:true,id:i,breaks:[]}))
+assert.equal(suggestion(sessions,'Adaptive',1).count,22)
+practice.advance(30000)
+practice.charge(false)
+practice.advance(120000)
+practice.charge()
+assert.equal(practice.data.run.elapsed,60000)
+assert.equal(practice.data.run.breaks[0].end-practice.data.run.breaks[0].start,90000)
+practice.pauseRun('Hidden')
+practice.advance(600000)
+practice.resumeRun()
+assert.equal(practice.data.run.breaks[1].end-practice.data.run.breaks[1].start,600000)
+const events=[event('model',100),{...event('initial',200,true),mode:'en',cue:'text'},
+  event('choice',500,true),event('meaning',600,false),event('spelling',1000,true),
+  event('feedback',2000),event('review',day+2000,false),event('corrective',day+4000,true)]
+  .map((e,i)=>({...e,word:tea,key:wordKey(tea),session:i<6?0:1,position:1}))
+const counts=es=>practiceGroups(byWord(es),sessions).get('Initial correct · 1')
+assert.equal(counts(events).n,1)
+assert.equal(counts(events).right,0)
+assert.equal(counts(events).choice.right,1)
+assert.equal(counts(events).time,6000)
+assert.equal(counts(events.slice(0,6)).n,0)
+assert.equal(counts(events.map(e=>e.kind==='review'?{...e,at:2*day+2000}:e)).n,0)
+assert.equal(counts([...events.slice(0,6),{...events[0],session:2},...events.slice(6)]).n,0)
+console.log('Guided and custom fields, speech matching, calendar, timing and practice comparisons passed.')

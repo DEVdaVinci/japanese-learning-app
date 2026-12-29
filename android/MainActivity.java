@@ -1,6 +1,16 @@
 package io.github.devdavinci.japaneselearninggap;
 
 import android.app.Activity;
+import android.Manifest;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.json.JSONException;
+import java.util.ArrayList;
 import android.webkit.JavascriptInterface;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
@@ -29,6 +39,85 @@ public final class MainActivity extends Activity {
     private String waitingText;
     private String waitingLanguage;
     private int waitingId;
+    private SpeechRecognizer recognizer;
+    private int request = -1;
+    private boolean permissionPending;
+
+    private void cancelListening() {
+        request = -1;
+        permissionPending = false;
+        if (recognizer != null) {
+            recognizer.destroy();
+            recognizer = null;
+        }
+    }
+
+    private void transcript(int id, Bundle results, String error) {
+        if (destroyed || request != id) return;
+        cancelListening();
+        JSONArray choices = new JSONArray();
+        if (results != null) {
+            ArrayList<String> text = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+            float[] scores = results.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES);
+            if (text != null) for (int i = 0; i < Math.min(5, text.size()); i++) {
+                try {
+                    JSONObject item = new JSONObject().put("text", text.get(i));
+                    if (scores != null && scores.length > i && scores[i] >= 0 && scores[i] <= 1)
+                        item.put("score", scores[i]);
+                    choices.put(item);
+                } catch (JSONException ignored) { }
+            }
+        }
+        browser.evaluateJavascript("heard(" + id + "," + choices.toString() + "," +
+            JSONObject.quote(error) + ")", null);
+    }
+
+    private void listenOnce(String language, int id) {
+        if (destroyed || !hasWindowFocus()) return;
+        cancelListening();
+        request = id;
+        try {
+            if (android.os.Build.VERSION.SDK_INT < 31 ||
+                    !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+                transcript(id, null, "On-device recognition unavailable. Type instead.");
+                return;
+            }
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                permissionPending = true;
+                requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, 42);
+                return;
+            }
+            recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
+            recognizer.setRecognitionListener(new RecognitionListener() {
+                public void onResults(Bundle results) { transcript(id, results, ""); }
+                public void onError(int code) {
+                    transcript(id, null, "No transcript. Check your offline language pack or type instead.");
+                }
+                public void onReadyForSpeech(Bundle params) {}
+                public void onBeginningOfSpeech() {}
+                public void onRmsChanged(float rms) {}
+                public void onBufferReceived(byte[] buffer) {}
+                public void onEndOfSpeech() {}
+                public void onPartialResults(Bundle partial) {}
+                public void onEvent(int type, Bundle params) {}
+            });
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, language);
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
+            recognizer.startListening(intent);
+        } catch (RuntimeException unavailable) {
+            transcript(id, null, "Speech unavailable. Try again or type instead.");
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code != 42 || !permissionPending) return;
+        boolean allowed = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+        transcript(request, null, allowed ? "Microphone enabled. Tap Speak to begin." :
+            "Microphone permission denied. Type instead or enable it in Settings.");
+    }
 
     private void voiceError(int id) {
         if (!destroyed && id == generation) {
@@ -87,6 +176,15 @@ public final class MainActivity extends Activity {
 
     // Only local lesson content is loaded. Restrict the bridge to short prompts and numbered assets.
     public final class LessonSpeech {
+        @JavascriptInterface public void listen(String language, int id) {
+            if (!"ja-JP".equals(language) && !"en-US".equals(language)) return;
+            runOnUiThread(() -> listenOnce(language, id));
+        }
+
+        @JavascriptInterface public void cancel() {
+            runOnUiThread(() -> cancelListening());
+        }
+
         @JavascriptInterface public String clip(String reading) {
             if (reading == null || !reading.matches("ja[0-9]{3}")) return "";
             try (InputStream stream = getAssets().open("audio/" + reading + ".mp3");
@@ -131,6 +229,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setBlockNetworkLoads(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setDomStorageEnabled(true);
         settings.setJavaScriptEnabled(true);
         browser.addJavascriptInterface(new LessonSpeech(), "LessonSpeech");
@@ -173,14 +272,16 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (recognizer != null) cancelListening();
         stopVoice();
-        browser.evaluateJavascript("window.stopAudio && stopAudio()", null);
+        if (!permissionPending) browser.evaluateJavascript("if(window.stopAudio){stopAudio();cover()}", null);
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
         destroyed = true;
+        cancelListening();
         if (speech != null) speech.shutdown();
         browser.removeJavascriptInterface("LessonSpeech");
         browser.destroy();
