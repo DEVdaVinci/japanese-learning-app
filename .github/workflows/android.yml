@@ -30,8 +30,8 @@ jobs:
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging build/unsigned.apk | head -5
       - name: Smoke test web container
         run: |
-          docker build -t gap-web .
-          docker run -d --name lesson -p 127.0.0.1:8080:8080 gap-web
+          docker build -t japanese-learning-app-web .
+          docker run -d --name lesson -p 127.0.0.1:8080:8080 japanese-learning-app-web
           trap 'docker stop -t 2 lesson' EXIT
           curl --retry 8 --retry-all-errors --retry-delay 1 --max-time 5 -fsS http://127.0.0.1:8080/index.html -o /tmp/lesson.html
           cmp index.html /tmp/lesson.html
@@ -55,8 +55,8 @@ jobs:
           version=$(cat VERSION)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           tag="v$version"
-          apk="JapaneseLearningGap-$version.apk"
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.draft and .name == \"Japanese Learning Gap $version\" and .target_commitish == \"codex-main\") | .id")
+          apk="JapaneseLearningApp-$version.apk"
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.draft and .name == \"Japanese Learning App $version\" and .target_commitish == \"codex-main\") | .id")
           if [[ -z "$id" ]]; then
             echo "No signed draft awaiting publication for $tag"
             exit 0
@@ -71,6 +71,7 @@ jobs:
           grep -Fx "Signer #1 certificate SHA-256 digest: $(cat certificate.sha256)" signer.txt
           "$tools/aapt" dump badging "$apk" > package.txt
           grep -F "package: name='io.github.devdavinci.japaneselearninggap'" package.txt | grep -F "versionName='$version'"
+          grep -Fx "application-label:'Japanese Learning App'" package.txt
           unzip -p "$apk" assets/index.html | cmp - index.html
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/codex-main" --jq .commit.sha)" = "$GITHUB_SHA"
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" --silent

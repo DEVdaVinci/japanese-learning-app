@@ -7,7 +7,7 @@ $secret = Join-Path $folder 'password.dpapi'
 $pin = Join-Path $PSScriptRoot 'certificate.sha256'
 $signer = Join-Path $env:ANDROID_HOME 'build-tools\34.0.0\apksigner.bat'
 $version = (Get-Content VERSION -Raw).Trim()
-$apk = "build/JapaneseLearningGap-$version.apk"
+$apk = "build/JapaneseLearningApp-$version.apk"
 if (!(Test-Path 'build/unsigned.apk')) { throw 'Build the application first.' }
 if (!(Test-Path $key)) {
     if ((Test-Path $pin) -or (Test-Path $secret)) { throw 'Restore the original release key before signing.' }
@@ -21,7 +21,7 @@ $password = Get-Content $secret | ConvertTo-SecureString
 $env:JLG_SIGN_PASS = [System.Net.NetworkCredential]::new('', $password).Password
 try {
     if (!(Test-Path $key)) {
-        & "$env:JAVA_HOME\bin\keytool.exe" -genkeypair -keystore $key -alias release -keyalg RSA -keysize 3072 -validity 15000 -storetype PKCS12 -storepass:env JLG_SIGN_PASS -dname 'CN=Japanese Learning Gap'
+        & "$env:JAVA_HOME\bin\keytool.exe" -genkeypair -keystore $key -alias release -keyalg RSA -keysize 3072 -validity 15000 -storetype PKCS12 -storepass:env JLG_SIGN_PASS -dname 'CN=Japanese Learning App'
         if ($LASTEXITCODE) { throw 'Signing key creation failed' }
     }
     & $signer sign --ks $key --ks-key-alias release --ks-pass env:JLG_SIGN_PASS --out $apk build/unsigned.apk

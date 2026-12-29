@@ -28,7 +28,8 @@ if work.exists():
     shutil.rmtree(work)
 work.mkdir()
 (work / "assets").mkdir()
-shutil.copyfile("index.html", work / "assets/index.html")
+# Match the repository's LF policy even after an editor saves CRLF on Windows.
+(work / "assets/index.html").write_bytes(Path("index.html").read_bytes().replace(b"\r\n", b"\n"))
 
 def run(*args):
     subprocess.run(list(map(str, args)), check=True)
@@ -46,5 +47,8 @@ run(java / ("java" + exe), "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8
     "--min-api", "26", "--lib", platform, "--output", work, *sorted(classes.rglob("*.class")))
 with zipfile.ZipFile(unsigned, "a") as apk:
     apk.write(work / "classes.dex", "classes.dex")
+    for asset in sorted(Path("audio").iterdir()):
+        if asset.suffix in {".mp3", ".md", ".txt"}:
+            apk.write(asset, "assets/" + asset.as_posix())
 run(tools / ("zipalign" + exe), "-f", "4", unsigned, out / "unsigned.apk")
 print("Built", version, "versionCode", code)
