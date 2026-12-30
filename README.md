@@ -6,15 +6,15 @@ Practise recalling Japanese and English together, then check each direction sepa
 
 In Planner, choose a date and add topics or individual words in your preferred order. Save the day. To plan several days, set the word goal and number of calendar days, then choose **Fill from selected date**. This saves open dates in Genki order, skipping words already started or reserved by another plan. Stop at lesson boundaries is optional. Select any date to edit its words. Today's plan appears above the regular lesson. The daily limit of 30 is a product constraint. One-word plans skip multiple choice.
 
-Minutes per day is a planning aid. Once two new, completed fresh lessons are available, the planner divides your budget by median active time per word across up to ten recent lessons of the same method. It leaves the actual word target up to you. Exercise choices, list size and material can change the estimate.
+After two fresh lessons, the planner estimates today's word target using your median active time per word across up to ten recent lessons with the same method. Once you complete a scheduled review, it also reserves time for currently due words using your median review pace. You choose the daily target. Exercise choices, list size and material can change the estimate.
 
 ## Set up practice
 
-Choose **Today → Practice settings**. Guided practice starts with one typed meaning and one typed kana response. An optional spoken Japanese response goes between them. A previous difficult or missed kana answer adds another kana entry. A failed entry shows the pair and requires a retry. A missed checkpoint or test requires a separate correction with at least two successful answers, including typing the missed direction with the answer hidden. The original score stays in the history.
+Choose **Today → Practice settings**. Guided practice starts with one typed meaning and one typed kana response. An optional spoken Japanese response goes between them. Any miss or Hard rating in the last three spelling or review prompts adds another kana entry. A failed entry shows the pair and requires a retry. A missed checkpoint or test requires a separate correction with at least two successful answers, including typing the missed direction with the answer hidden. The original score stays in the history.
 
 Choose **Build my own** to configure first encounters and corrections independently. Each field specifies the prompt, answer and repeat count. Add as many fields as needed or add a single extra field after finishing a word. Written and spoken prompts use the opposite language. You can also show both sides or hide both. Audio-only and read-and-hear prompts play even with general autoplay off. The autoplay switch plays Japanese on model cards and the cue on questions. Blank recall stays silent.
 
-Rōmaji is an answer option during practice. Use `gakkou` for がっこう, `ko-hi-` for コーヒー and `n'` before a vowel for ん. The converter covers common spellings. Switch to kana for other forms. Blank-page checks, spelling and scheduled reviews still require kana. On the writing pad, draw with a stylus or finger and type your answer. Compare the strokes with the model yourself. Only the typed transcription is graded.
+Rōmaji is an answer option during practice. Use `gakkou` for がっこう, `ko-hi-` for コーヒー and `n'` before a vowel for ん. The converter covers common spellings. Switch to kana for other forms. Blank-page checks, spelling and scheduled reviews still require kana. On the writing pad, draw with a stylus or finger. Select **Compare without typing** to rate your writing against the model or enter kana for a graded spelling check. Self-checks appear in the word history and are excluded from graded accuracy.
 
 ### Speaking and privacy
 
