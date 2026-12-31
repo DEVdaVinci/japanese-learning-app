@@ -1,8 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.devdavinci.japaneselearninggap">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <queries>
         <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+        <intent><action android:name="android.speech.RecognitionService"/></intent>
     </queries>
     <application android:label="Japanese Learning App" android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:icon="@drawable/kotoba" android:allowBackup="false" android:usesCleartextTraffic="false">
