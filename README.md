@@ -83,10 +83,10 @@ For the optional mobile browser test, set `PLAYWRIGHT_CORE` to an installed play
 
 ## Shipping an update
 
-Only humans merge into main. Work from codex-main and include detailed commit and pull request descriptions. The release workflow runs on codex-main pushes. A release can be public before the source reaches main.
+Review the pull request from codex-main and merge it into main. Each push to main runs the checks and queues a release. A failed check stops publication. To retry, use Actions → Test and distribute → Run workflow on main. A rerun skips a commit already covered by the latest release.
 
-1. Increase VERSION (major.minor.patch, minor and patch below 1000). The Android version code increases with each version. Run the checks and rebuild.
-2. On the original Windows signing account run `./sign.ps1`. Back up the release.p12 file under %LOCALAPPDATA%\JapaneseLearningGap\signing and its password securely. The password file depends on the Windows account and machine. Preserve the signing identity for all future updates.
-3. Update release.sha256 with the APK SHA-256, two spaces and the exact APK filename. Commit the app, VERSION and checksum on codex-main. Keep signing files out of Git.
-4. Create a GitHub Release draft titled Japanese Learning App X.Y.Z targeting codex-main. Attach just the signed JapaneseLearningApp-X.Y.Z.apk and add release notes. Push the matching commit to codex-main. CI runs the lesson checks, Android build and Docker test. The release job checks the draft, signature, checksum, package, version, bundled HTML and branch tip before publishing. Ordinary pushes without a matching draft run checks only.
-5. Confirm the published APK download and test an in-place update on Android. Reserve pull requests into main for human approval and merge.
+The release job increments the latest published patch version. It rolls 999 into the next minor or major version. VERSION sets a minimum for an intentional version jump. Keep the index.html footer in sync with that minimum. The job writes the actual version into the temporary build and footer, tags the tested main commit, publishes one signed APK and verifies its download. The tag and APK carry the shipped version. For a local reproduction, run release.py with the previous release tag in a clean temporary checkout before building.
+
+The android-release environment allows deployments from main only. ANDROID_KEYSTORE_BASE64 holds the encoded original PKCS12 keystore and ANDROID_KEYSTORE_PASSWORD holds its password. Protect changes to workflows and review them before merging. Keep the original key and password backed up securely. The release verifies the signing identity against certificate.sha256.
+
+Refresh Obtainium or let its scheduled check discover the latest GitHub release. Install the APK over the existing app to keep local progress.
