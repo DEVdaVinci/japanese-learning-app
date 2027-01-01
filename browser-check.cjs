@@ -189,8 +189,64 @@ async function run(){
     await act('stop')
     await act('progress')
     assert.match(await page.innerText('main'),/Answers matching another word/)
+    await act('today')
+    await act('new')
+    await page.fill('#name','Personal trial')
+    await page.fill('#pairs','ねこ, cat\nいぬ, dog')
+    await act('add')
+    await act('trialSetup')
+    await act('beginTrial')
+    assert.match(await page.innerText('#error'),/at least two/)
+    for(const box of await page.locator('[name=trialWord]').all())await box.check()
+    await act('beginTrial')
+    const assigned=await page.evaluate(()=>data.run.trial.items)
+    assert.equal(assigned.filter(item=>item.extra).length,1)
+    await act('pause')
+    // Keep the simulated day-one clock through the reload and follow-up.
+    await page.addInitScript(()=>{const now=Date.now;Date.now=()=>now()+86410000})
+    await page.reload()
+    await page.waitForFunction(()=>ready)
+    await act('resume')
+    assert.deepEqual(await page.evaluate(()=>data.run.trial.items),assigned)
+    for(const {word:[ja,en],extra} of assigned){
+      await act('card')
+      await answer(en)
+      if(extra){
+        await answer(ja)
+      }else{
+        await page.fill('#entry',ja)
+        await act('checkPractice')
+        await page.selectOption('#extra','kana')
+        await act('extra')
+      }
+      await answer(ja)
+    }
+    assert.equal(await state(),'rebuild')
+    assert.equal(await page.evaluate(()=>log.filter(e=>e.source==='trial').length),1)
+    assert.equal(await page.evaluate(()=>log.filter(e=>e.source==='learner').length),1)
+    await act('pause')
+    await act('stop')
+    await page.evaluate(()=>{
+      const start=data.sessions.at(-1).id
+      Date.now=()=>start+7*day+5000
+    })
+    await act('today')
+    await act('trialReview')
+    for(let i=0;i<2;i++){
+      await page.fill('[data-row]',await page.evaluate(()=>lesson[data.run.queue[data.run.pos]][0]))
+      await act('commit')
+    }
+    await act('advance')
+    await act('progress')
+    await page.locator('details').filter({hasText:'Personal trial'}).first().locator('summary').first().click()
+    assert.equal(await page.getByText(/Week correct 1\/1/).count(),2)
+    assert.match(await page.innerText('main'),/1 field added by you/)
+    await act('today')
+    assert.equal(await page.locator('[data-act=trialReview]').count(),0)
+    await act('trialSetup')
+    assert.equal(await page.locator('[name=trialWord]').count(),0)
     assert.deepEqual(errors,[])
-    console.log('Mobile lesson, planner, resume, repair, delayed review, audio, simulated speech and ink passed.')
+    console.log('Mobile lesson, planner, resume, repair, delayed review, audio, simulated speech, ink and trial passed.')
   }finally{await browser.close()}
 }
 run().catch(e=>{console.error(e);process.exitCode=1})

@@ -429,6 +429,100 @@ function shuffled(items){
 function practicePlan(n,mode){
   return plan(n, mode==='Full')
 }
+
+// One assignment per word, stored in the run before any answer is shown.
+// Adjacent words share a block. A separate fair coin handles an odd last word.
+function assignKanaTrial(words,random=Math.random){
+  const items=words.map(word=>({word,key:wordKey(word),extra:false}))
+  if(items.length<2||new Set(items.map(item=>item.key)).size!==items.length){
+    throw Error('Choose at least two distinct words.')
+  }
+  for(let i=0;i<items.length;i+=2){
+    items[i].extra=random()<0.5
+    if(items[i+1])items[i+1].extra=!items[i].extra
+  }
+  return {version:1,items}
+}
+
+function practiceSteps(prefs,fix,side,prior,assignment){
+  const recent=prior?.events.filter(event=>['spelling','review'].includes(event.kind)).slice(-3)||[]
+  const hard=recent.some(event=>!event.ok||event.effort==='Hard')
+  const steps=stepsFor(prefs,fix,side,hard)
+  if(!fix&&assignment?.extra)steps.push({...stepFor('kana'),source:'trial'})
+  return steps
+}
+
+function practiceMode(step,fallback){
+  if(!fallback)return step.mode
+  return isEnglish(step.mode)?'en':'kana'
+}
+
+// The fixed window measures performance under the learner's actual review
+// routine. Intervening study is part of the cost, even after an early stop.
+function trialTarget(session){
+  return session.id+7*day
+}
+function trialOutcome(session,events){
+  const target=trialTarget(session)
+  const close=target+day
+  let ms=0,lessonMs=0,changes=0,attempts=0,lastContact=null
+  let reached=false,delivered=false,restudied=false,clockChanged=false
+  function work(){
+    return {ms,lessonMs,changes,attempts,reached,delivered,restudied,clockChanged}
+  }
+  for(const event of events){
+    // Eligible items have no recorded history before assignment. Keep events
+    // in storage order if the device clock moved backwards during a lesson.
+    if(event.at<(lastContact??session.id))clockChanged=true
+    const start=event.startedAt??event.at
+    if(event.kind==='review'&&start>=target){
+      return {...work(),check:start,
+        recent:lastContact!==null&&start>=lastContact&&start-lastContact<day,
+        late:event.at>=close,correct:event.ok}
+    }
+    lastContact=event.at
+    if(event.at>=close)continue
+    ms+=event.ms
+    if(event.session===session.id){
+      lessonMs+=event.ms
+      reached=true
+      if(event.source==='trial')delivered=true
+    }else if(event.kind==='model')restudied=true
+    if(event.source==='learner'&&event.attempt===1)changes++
+    if(drills.includes(event.kind))attempts++
+  }
+  return {...work(),check:null}
+}
+
+function trialReport(session,lookup){
+  const rows=session.trial.items.map(item=>({
+    ...item,...trialOutcome(session,lookup(item.key)?.events||[])
+  }))
+  function summarize(extra){
+    const group=rows.filter(row=>row.extra===extra)
+    const checked=group.filter(row=>row.check!==null&&!row.late)
+    const right=checked.filter(row=>row.correct).length
+    const missing=group.length-checked.length
+    return {total:group.length,checked:checked.length,right,missing,upper:right+missing,
+      reached:group.filter(row=>row.reached).length,
+      delivered:group.filter(row=>row.delivered).length,
+      ms:group.reduce((sum,row)=>sum+row.ms,0)}
+  }
+  const unallocated=Math.max(0,Math.round((session.ms||0)-rows.reduce((sum,r)=>sum+r.lessonMs,0)))
+  return {target:trialTarget(session),rows,unallocated,usual:summarize(false),extra:summarize(true)}
+}
+
+function trialReviews(sessions,lookup,now){
+  for(const session of sessions){
+    if(!session.trial)continue
+    const target=trialTarget(session)
+    if(now<target||now>=target+day)continue
+    // Keep each list separate so two lists can't introduce conflicting cues.
+    const pending=trialReport(session,lookup).rows.filter(item=>item.check===null)
+    if(pending.length)return pending.map(item=>({word:item.word,method:session.method}))
+  }
+  return []
+}
 function delayedRetry(queue, pos, key){
   // Require two distinct intervening targets, even when the queue already contains retries.
   const others = new Set()
@@ -494,7 +588,7 @@ function statsFor(events){
       if(ok) milestone('Recalled kana',event,i+1)
       if(anchor===null) anchor=at
       if(kind==='review'){
-        gap=Math.max(0,(event.startedAt??at)-lastContact)
+        gap=i===0?0:Math.max(0,(event.startedAt??at)-lastContact)
         lastReview=event
         if(gap>=day && ok){
           successes++
@@ -530,12 +624,31 @@ function statusOf(record,now){
   return record.gap>=day?'Recalled after 24h+':'Recalled with recent contact'
 }
 function byWord(log){
-  const groups=new Map()
-  for(const e of log){
-    if(!groups.has(e.key)) groups.set(e.key,[])
-    groups.get(e.key).push(e)
+  return practiceIndex(log).records
+}
+
+// Build once on load. On submission only words in the incoming batch need rescoring.
+function practiceIndex(history){
+  const records=[]
+  const positions=new Map()
+  function append(batch){
+    const changed=new Set()
+    for(const event of batch){
+      if(!positions.has(event.key)){
+        positions.set(event.key,records.length)
+        records.push({key:event.key,word:event.word,events:[]})
+      }
+      const index=positions.get(event.key)
+      records[index].events.push(event)
+      changed.add(index)
+    }
+    for(const index of changed){
+      const record=records[index]
+      Object.assign(record,statsFor(record.events))
+    }
   }
-  return [...groups].map(([key,events])=>({key,word:events[0].word,...statsFor(events)}))
+  append(history)
+  return {records,append,lookup:key=>records[positions.get(key)]}
 }
 function weekComparison(records,method){
   const all=records.filter(r=>r.method===method)
@@ -954,9 +1067,10 @@ function playWord(control,automatic=false){
     ;(data.run.plays??=[]).push({lang,at:Date.now(),automatic,word:wordKey(word)})
   }else if(screen==='listen'){
     const key=wordKey(word),at=Date.now()
-    const prior=records.find(r=>r.key===key)
-    if(prior){
-      pending.push({at,key,word,kind:'listening',ms:0,method:prior.method,repeated:true,plays:[{lang,at}]})
+    const prior=historyIndex.lookup(key)
+    const assigned=!prior&&data.sessions.find(s=>s.trial?.items.some(item=>item.key===key))
+    if(prior||assigned){
+      pending.push({at,key,word,kind:'listening',ms:0,method:prior?.method??assigned.method,repeated:true,plays:[{lang,at}]})
     }else{
       data.previews.push({at,key,lang})
     }
@@ -1126,11 +1240,9 @@ function changeDraft(words,add){
 
 function setupPractice(i,fix,fromPrompt=false){
   const s=data.run
-  const prior=records.find(r=>r.key===wordKey(lesson[i]))
-  const recent=prior?.events.filter(e=>['spelling','review'].includes(e.kind)).slice(-3)||[]
-  const hard=recent.some(e=>!e.ok||e.effort==='Hard')
+  const prior=historyIndex.lookup(wordKey(lesson[i]))
   const side=fromPrompt?(s.round==='meaning'||s.round==='choice'?'en':'kana'):null
-  const steps=stepsFor(s.prefs||data.prefs,fix,side,hard)
+  const steps=practiceSteps(s.prefs||data.prefs,fix,side,prior,s.trial?.items[i])
   s.practice={i,fix,fromPrompt,steps,index:0,rep:0,tries:0}
   enter('practice')
 }
@@ -1147,7 +1259,7 @@ function finishPractice(){
 }
 function checkPractice(forgot=false,selfRating=null){
   const s=data.run,d=s.practice,t=d.steps[d.index]
-  const mode=d.fallback?(isEnglish(t.mode)?'en':'kana'):t.mode
+  const mode=practiceMode(t,d.fallback)
   const answer=forgot?'':(d.answer||'').trim()
   if(!forgot&&!answer&&selfRating===null){
     document.getElementById('error').textContent=isSpeech(mode)?'Tap Speak and choose a transcript, or type instead.':'Enter an answer first.'
@@ -1159,6 +1271,7 @@ function checkPractice(forgot=false,selfRating=null){
   const guesses=d.guesses
   const matchedChoices=guesses?.flatMap((v,i)=>matchesStep(word,mode,v.text,lesson)?[i]:[])
   observe(d.i,d.fix?'corrective':'initial',consume(),{mode,requested:t.mode,cue:t.cue,
+    source:t.source||'routine',readInstead:!!d.readInstead,
     attempt:++d.tries,step:d.index+1,rep:d.rep+1,answer,ok,guesses,matchedChoices,selfChecked,assisted:!!d.assisted||t.cue==='copy'})
   delete d.comparing
   d.result={ok,answer,mode,guesses,matchedChoices,selfChecked}
@@ -1213,7 +1326,7 @@ function settings(){
 function practice(){
   const d=data.run.practice,t=d.steps[d.index],word=lesson[d.i],r=d.result
   const en=isEnglish(t.mode),lang=en?'ja':'en'
-  const mode=d.fallback?(en?'en':'kana'):t.mode
+  const mode=practiceMode(t,d.fallback)
   const audioOnly=t.cue==='audio'&&!d.readInstead
   const cue=t.cue==='blank'?'':t.cue==='copy'?model(word):
     `${audioOnly?'':`<div class="center ${en?'jp':'big serif'}" lang="${lang}">${escapeText(word[en?0:1])}</div>`}
@@ -1355,10 +1468,11 @@ function startSpeech(){
 
 function practiceGroups(records,sessions){
   const groups=new Map()
+  const sessionsById=new Map(sessions.map(session=>[session.id,session]))
   for(const r of records){
     const first=r.events[0]
-    const session=sessions.find(s=>s.id===first.session)
-    if(!session?.newList||!session.tracked)continue
+    const session=sessionsById.get(first.session)
+    if(!session?.newList||!session.tracked||session.trial)continue
     const events=r.events.filter(e=>e.session===first.session)
     const initial=events.filter(e=>e.kind==='initial')
     if(!initial.length)continue
@@ -1468,7 +1582,7 @@ const minutes=ms=>`${(ms/60000).toFixed(1)} min`
 const describeGap=ms=>ms>=day ? (ms/day).toFixed(1)+' days' : duration(ms)
 let data={revision:0,lists:[{name:'At the tea shop',words:sample}],selected:0,
           count:6,method:'Adaptive',run:null,sessions:[]}
-let log=[],pending=[],records=[],db,screen='today',detailIndex=0
+let log=[],pending=[],records=[],historyIndex,db,screen='today',detailIndex=0
 let ready=false,busy=false,clock=0
 let nextWrite=Promise.resolve()
 function fail(error){
@@ -1504,7 +1618,8 @@ function openStorage(){
         data.count=data.lists[1].words.length
       }
       log=events.result
-      records=byWord(log)
+      historyIndex=practiceIndex(log)
+      records=historyIndex.records
       if(data.run){
         screen='paused'
         data.run.breaks??=[]
@@ -1524,7 +1639,7 @@ function save(){
   const batch=pending.splice(0)
   if(batch.length) {
     log.push(...batch)
-    records=byWord(log)
+    historyIndex.append(batch)
   }
   nextWrite=nextWrite.then(()=>new Promise((resolve,reject)=>{
     const tx=db.transaction(['state','practice'],'readwrite')
@@ -1589,12 +1704,15 @@ function checkpoint(){
   if(step.learn)learnSet(step.learn,false)
   else beginRebuild()
 }
-function start(due,planned){
-  const words=due ? due.map(r=>r.word) : planned||data.lists[data.selected].words.slice(0,data.count)
+function selectedWords(){
+  return data.lists[data.selected].words.slice(0,data.count)
+}
+function start(due,planned,trial=null){
+  const words=due ? due.map(r=>r.word) : trial?.items.map(item=>item.word)||planned||selectedWords()
   lesson=words
-  const repeated=words.map(word=>!due && (records.some(r=>r.key===wordKey(word))||data.previews.some(e=>e.key===wordKey(word))))
-  const methods=due ? due.map(r=>r.events.at(-1).method) : words.map(()=>data.method)
-  data.run={id:Date.now(),words,methods,repeated,method:due?'Review':data.method,
+  const repeated=words.map(word=>!due && (historyIndex.lookup(wordKey(word))!==undefined||data.previews.some(e=>e.key===wordKey(word))))
+  const methods=due ? due.map(r=>r.events?.at(-1)?.method??r.method) : words.map(()=>data.method)
+  data.run={id:Date.now(),words,methods,repeated,trial,method:due?'Review':data.method,
     tracked:true,breaks:[],prefs:structuredClone(data.prefs),planDate:planned?dayKey():null,
     name:due?'Scheduled review':planned?'Plan · '+dayKey():data.lists[data.selected].name,
     elapsed:0,total:0,step:0,plan:due?[]:practicePlan(words.length,data.method),
@@ -1712,14 +1830,87 @@ function finishSession(complete){
   if(screen==='paused')resumeRun()
   if(!complete)consume()
   data.sessions.push({id:s.id,at:Date.now(),method:s.method,name:s.name,count:lesson.length,
-    ms:s.total,complete,newList:complete&&!s.repeated.some(Boolean)&&s.method!=='Review',
-    summary:s.summary,breaks:s.breaks,tracked:s.tracked,prefs:s.prefs,
+    ms:s.total,complete,newList:complete&&!s.trial&&!s.repeated.some(Boolean)&&s.method!=='Review',
+    summary:s.summary,breaks:s.breaks,tracked:s.tracked,prefs:s.prefs,trial:s.trial,
     planDate:s.planDate,keys:s.planDate?s.words.map(wordKey):undefined})
   data.run=null
   screen='summary'
 }
 function dueNow(){
   return records.filter(r=>r.due!==null && r.due<=Date.now()).sort((a,b)=>a.due-b.due)
+}
+
+function trialCandidates(){
+  const excluded=new Set(data.previews.map(event=>event.key))
+  for(const session of data.sessions){
+    for(const item of session.trial?.items||[])excluded.add(item.key)
+  }
+  return selectedWords().filter(word=>!historyIndex.lookup(wordKey(word))&&!excluded.has(wordKey(word)))
+}
+function trialSetup(){
+  const candidates=trialCandidates()
+  return `<section class="focus">${marker('Personal experiment')}
+    <h1>Does one extra try help?</h1>
+    <p>Keep your ${data.method} lesson and current practice settings. About half the words will get one more English-to-kana field after their first practice. Each word has an equal chance.</p>
+    <div class="note">Come back in seven days for a spelling check. Review as usual in between. Results stay on this device and include unfinished lessons.</div>
+    <h2>${escapeText(data.lists[data.selected].name)}</h2>
+    ${candidates.length<2?'<p>Choose another list with at least two words without recorded study, previews or prior assignments.</p>':`
+      <p>Choose at least two meanings you can’t yet spell in Japanese. Only words without recorded study, previews or prior assignments appear here.</p>
+      ${candidates.map((word,index)=>`<label class="choice"><input type="checkbox" name="trialWord" value="${index}">${escapeText(word[1])}</label>`).join('')}
+      <p role="alert" id="error" class="bad"></p>`}
+    <div class="actions">${candidates.length>=2?primary('beginTrial','Start experiment'):''}${button('today','Back to Today','secondary')}</div></section>`
+}
+function startTrial(){
+  const candidates=trialCandidates()
+  const picked=Array.from(app.querySelectorAll('[name=trialWord]:checked'),box=>candidates[Number(box.value)])
+  if(picked.length<2){
+    document.getElementById('error').textContent='Choose at least two words.'
+    return false
+  }
+  start(null,null,assignKanaTrial(picked))
+  return true
+}
+function trialReminder(){
+  const count=trialReviews(data.sessions,historyIndex.lookup,Date.now()).length
+  if(!count)return ''
+  return `<section class="note line"><div><strong>Week check · ${count} remaining in this list</strong>
+    <p>Check these words before restudying. This also counts as a review.</p></div>
+    ${primary('trialReview','Check spelling')}</section>`
+}
+function trialGroup(title,group){
+  const result=group.checked?group.right+'/'+group.checked:'—'
+  const range=group.missing?`${group.right}–${group.upper}`:group.right
+  return `<div class="result"><strong>${title} · ${group.total} assigned</strong>
+    <p>${group.reached} reached · ${duration(group.ms)} recorded practice · ${duration(group.ms/group.total)} per assigned word</p>
+    <p>Week correct ${result} · ${group.missing} without an on-time check</p>
+    <small>Possible correct across all assigned words · ${range} of ${group.total}</small></div>`
+}
+function trialWord(row){
+  const result=row.check===null?'No check yet':(row.correct?'Correct':'Missed')+' · '+date(row.check)
+  const notes=[row.late?'Late':'',row.recent?'Contact within 24h':'',row.restudied?'Restudied':'',
+    row.clockChanged?'Device time changed · check the dates':'',
+    row.changes?row.changes+(row.changes===1?' field':' fields')+' added by you':'',row.extra&&!row.delivered?'Extra field unanswered':'']
+  return `<div class="word"><span>${escapeText(row.word[1])}
+    <small>${row.extra?'Extra':'Usual'} · ${row.attempts} attempts · ${duration(row.ms)}</small></span>
+    <span>${result}<small>${notes.filter(Boolean).join(' · ')}</small></span></div>`
+}
+function trialResults(){
+  const trials=data.sessions.filter(session=>session.trial)
+  if(!trials.length)return ''
+  const reports=trials.reverse().map(session=>{
+    const {target,usual,extra,rows,unallocated}=trialReport(session,historyIndex.lookup)
+    return `<details><summary>${escapeText(session.name)} · ${date(session.id)} · ${session.complete?'Completed':'Partial'}</summary>
+      <p>${session.method} · ${session.prefs.guided?'Guided':'Custom'} · ${duration(session.ms)} initial lesson</p>
+      ${unallocated?`<p>${duration(unallocated)} of the lesson could not be assigned to either group within the window.</p>`:''}
+      <p>Check between ${date(target)} and ${date(target+day)}.</p>
+      ${trialGroup('Usual practice',usual)}${trialGroup('Extra kana',extra)}
+      <p>${extra.delivered} of ${extra.total} assigned extra fields answered or skipped.</p>
+      ${rows.map(trialWord).join('')}</details>`
+  })
+  return `<section class="card"><h2>One extra kana attempt</h2>
+    <p>The first scheduled spelling check must start at least seven days after the lesson began and finish before day eight. Review as usual in between. Late checks appear separately. Missing answers widen the possible range.</p>
+    ${reports.join('')}
+    <small>Time includes logged practice and corrections up to the check or day eight, whichever comes first. Shared screens split time across words. One small list can be misleading.</small></section>`
 }
 
 function topBar(){
@@ -1740,7 +1931,7 @@ function today(){
   const upcoming=records.map(r=>r.due).filter(Boolean).sort((a,b)=>a-b)
   const review=due.length ? `<section class="note line"><div><strong>${due.length} ${due.length===1?'word':'words'} due</strong><p>Try recalling the kana before seeing the answers.</p></div>${primary('review','Review now')}</section>`:
     upcoming.length?`<div class="note">Next kana check · ${date(upcoming[0])}</div>`:''
-  return `${review}${scheduled?scheduleCard():''}<div class="hero"><section>${marker(scheduled?'Other practice':'Vocabulary practice')}
+  return `${trialReminder()}${review}${scheduled?scheduleCard():''}<div class="hero"><section>${marker(scheduled?'Other practice':'Vocabulary practice')}
     <h1>${escapeText(selected.name)}</h1><p>Learn in small groups, rebuild each pair from memory and test your recall over time.</p>
     <div class="actions">${primary('start','Start lesson')}${button('listen-'+data.selected,'Listen','secondary')}<span>${data.count} words · ${data.method}</span></div>
     </section>${document.querySelector('#scene').innerHTML}</div>
@@ -1750,7 +1941,9 @@ function today(){
     <label>Word list<select id="list">${data.lists.map((l,i)=>option(i,l.name,i===data.selected)).join('')}</select></label>
     <label>Words from the start<select id="length">${lengths.map(n=>option(n,n+' words',data.count===n)).join('')}</select></label>
     ${Object.entries(strategies).map(([method,hint])=>`<label class="choice"><input type="radio" name="mode" value="${method}" ${data.method===method?'checked':''}><span><strong>${method}</strong><small>${hint}</small></span></label>`).join('')}
-    ${button('new','+ Add vocabulary','secondary')}</section>
+    ${button('new','+ Add vocabulary','secondary')}<hr>
+    ${button('trialSetup','Try a personal experiment','secondary')}
+    <p class="small">Compare your routine with one extra kana attempt using words from this list.</p></section>
     <section class="card"><h2>Today’s workload</h2>
     <div class="line"><strong class="count serif">${plan.reduce((sum,p)=>sum+p.items.length,0)}</strong>
     <span class="tag">${plan.length} checkpoints</span></div>
@@ -1845,6 +2038,7 @@ function summary(){
   return `${marker(escapeText(session.name)+' · '+session.method)}<h1>${session.complete?'Session complete':'Session ended'}</h1>
     <p>${session.count} words assigned</p>${session.tracked?sessionTime(session):duration(session.ms)+' active'}
     <div class="card">${session.summary.map(s=>`<div class="word"><span>${s.title}</span><strong>${ratio(s)}</strong></div>`).join('')||'No completed rounds.'}</div>
+    ${session.trial?`<p class="note">Week check opens ${date(trialTarget(session))}. Come back to Today to check all ${session.count} words.</p>`:''}
     <p>See first attempts, retries and your upcoming checks in Progress.</p><div class="actions">${primary('progress','See progress')}${button('today','Today')}</div>`
 }
 
@@ -1867,11 +2061,11 @@ function learningCost(records,method){
   return {started:cohort.length,passed:passed.length,tries:typical('tries'),
           contacts:typical('contacts'),time:typical('active')}
 }
-function methodCard(method){
-  const c=weekComparison(records,method)
+function methodCard(method,ordinaryRecords){
+  const c=weekComparison(ordinaryRecords,method)
   if(!c.total) return ''
-  const cost=learningCost(records,method)
-  const sessions=data.sessions.filter(s=>s.method===method&&s.complete)
+  const cost=learningCost(ordinaryRecords,method)
+  const sessions=data.sessions.filter(s=>s.method===method&&s.complete&&!s.trial)
   const minutesSpent=sessions.reduce((sum,s)=>sum+s.ms,0)
   return `<section class="card"><h2>${method}</h2><p>${c.total} words started · ${sessions.length} lessons completed in ${duration(minutesSpent)}</p>
     <h3>First correct kana after 24h+ away</h3>
@@ -1883,29 +2077,30 @@ function methodCard(method){
     ${label('Day 7 correct',c.n?`${c.right}/${c.n}`:'—')}
     ${label('Per 10 min',c.efficiency===null?'—':c.efficiency.toFixed(1))}</div>
     <p class="small">${c.n?`${duration(c.time)} before the eligible checks. `:''}${c.tested-c.n} late or repeated-study results excluded.</p>
-    ${c.n>=6?`<div class="note">At this pace, about ${Math.round(10*c.right/c.n)} of 10 similar new words could be recalled on day seven. Based on ${c.n} checks.</div>`:
-      `<p class="small">A 10-word projection appears at 6 eligible checks.</p>`}</section>`
+    <p class="small">${c.n} of ${c.total} words contributed to this score. Missing or excluded words could change the comparison.</p></section>`
 }
 function progress(){
   const due=dueNow()
-  const checks=records.filter(r=>r.lastReview)
+  const experimental=new Set(data.sessions.flatMap(session=>session.trial?.items.map(item=>item.key)||[]))
+  const ordinaryRecords=records.filter(record=>!experimental.has(record.key))
+  const checks=records.filter(r=>r.lastReview&&r.gap>=day)
   const passed=checks.filter(r=>r.lastReview.ok)
-  if(!records.length)return `${marker('Progress')}<h1>Your learning history</h1><p>Study your first words to see contacts, effort and recall over time.</p><div class="actions">${primary('today','Choose a lesson')}</div>`
+  if(!records.length)return `${marker('Progress')}<h1>Your learning history</h1>${trialResults()}<p>Study your first words to see contacts, effort and recall over time.</p><div class="actions">${primary('today','Choose a lesson')}</div>`
   const list=records.map((r,i)=>`<button class="wordlink" data-act="word-${i}"><span><strong>${escapeText(r.word[1])}</strong>
       <small>${effortSummary(r)}</small></span><span>${statusOf(r,Date.now())}
       <small>${r.events.length} contacts · ${duration(r.active)} ›</small></span></button>`).join('')
   return `${marker('Progress')}<h1>Your learning history</h1>
     <div class="metrics card">${label('Words started',records.length)}${label('Last delayed check correct',checks.length?`${passed.length}/${checks.length}`:'—')}${label('Active time',duration(records.reduce((sum,r)=>sum+r.active,0)))}</div>
     ${due.length?`<div class="note line">${due.length} due for review ${primary('review','Review now')}</div>`:''}
-    ${confusionList(log)}${patterns()}
+    ${trialResults()}${confusionList(log)}${patterns()}
     <h2>Word history</h2><p>Choose a meaning for its timeline. Recent accuracy covers up to five exercises.</p>
     <section class="card">${list}</section>
     <h2>How strategies compare</h2>
-    <p>Each word belongs to the method you tried first. Compare correct day-seven answers per ten prior active minutes, including earlier reviews.</p>
-    ${Object.keys(strategies).map(methodCard).join('')}
+    <p>Outside experiments, each word belongs to the method you tried first. Compare correct day-seven answers per ten prior active minutes, including earlier reviews.</p>
+    ${Object.keys(strategies).map(method=>methodCard(method,ordinaryRecords)).join('')}
     <details><summary>How to read this comparison</summary>
       <p>Week checks count the first scheduled kana response at least seven days after your first kana attempt. The comparison includes responses from days 7 to 8 (168 to under 192 hours), after at least 24 hours away. Repeating a lesson or changing methods before the check excludes the word. Missing checks stay unscored.</p>
-      <p>Different lists, prior knowledge, incomplete lessons and practice outside the app can affect results. Forecasts assume similar material and practice habits. Use fresh lists of the same size to compare methods.</p></details>
+      <p>Different lists, prior knowledge, incomplete lessons and practice outside the app can affect results. Use fresh lists of the same size to compare methods.</p></details>
     <h2>Sessions</h2>${data.sessions.slice().reverse().map(s=>`<details><summary>${escapeText(s.name)} · ${s.method} · ${duration(s.ms)}</summary>
       <p>${date(s.at)} · ${s.complete?'Completed':'Partial'} · ${s.count} assigned</p>${sessionTime(s)}
       ${s.summary.map(x=>`<div class="word">${x.title}<strong>${ratio(x)}</strong></div>`).join('')}</details>`).join('')}`
@@ -1918,7 +2113,11 @@ function wordView(){
   const last=timed.at(-1)
   const details=r.events.map((event,i)=>{
     const outcome=event.ok===undefined?'':event.ok?'Correct':'Missed'
-    const info=[outcome,event.selfChecked?'Self-checked':'',outputs[event.mode],cues[event.cue],event.assisted?'Assisted':'',event.position?`Word ${event.position}/${event.size}`:'',event.effort,event.moved?'Different row':'',event.range?`Set ${event.range}`:''].filter(Boolean)
+    const info=[outcome,event.selfChecked?'Self-checked':'',outputs[event.mode],cues[event.cue],
+      event.source==='trial'?'Extra trial field':'',event.source==='learner'?'Added by you':'',
+      event.requested&&event.requested!==event.mode?'Switched from '+outputs[event.requested]:'',
+      event.readInstead?'Written prompt requested':'',event.assisted?'Assisted':'',
+      event.position?`Word ${event.position}/${event.size}`:'',event.effort,event.moved?'Different row':'',event.range?`Set ${event.range}`:''].filter(Boolean)
     return `<div class="word"><span>${i+1}. ${tasks[event.kind]}<small>${date(event.at)} · ${event.method}</small>
       ${event.confusedWith?`<small>Matched · ${escapeText(event.confusedWith)}</small>`:''}
       ${event.guesses?.length?`<small>Heard · ${event.guesses.map(g=>escapeText(g.text)+(g.score==null?'':' ('+Math.round(100*g.score)+'%)')).join(' / ')}</small>`:''}
@@ -1955,7 +2154,7 @@ function render(focus=true){
   cancelSpeech()
   stopAudio()
   shownWords=[]
-  const pages={today,settings,practice,planner,library,listen:listenList,progress,word:wordView,new:editor,learn,rebuild,prompt:promptView,feedback,
+  const pages={today,trialSetup,settings,practice,planner,library,listen:listenList,progress,word:wordView,new:editor,learn,rebuild,prompt:promptView,feedback,
                correction,summary,paused}
   const screenBody=pages[screen]()
   app.innerHTML=topBar()+`<main class="${data.run?'focus':''}">${screenBody}</main>
@@ -1980,7 +2179,13 @@ function handle(action){
   const s=data.run
   if(screen==='planner' && (['today','library','progress','planner','generate'].includes(action)||action.startsWith('date-')) &&
      hasDraftChanges()&&!confirm('Discard the unsaved changes to this day?'))return false
-  if(['today','progress','library','new','settings'].includes(action))screen=action
+  if(['today','progress','library','new','settings','trialSetup'].includes(action))screen=action
+  else if(action==='beginTrial')return startTrial()
+  else if(action==='trialReview'){
+    const due=trialReviews(data.sessions,historyIndex.lookup,Date.now())
+    if(due.length)start(due)
+    else screen='today'
+  }
   else if(action==='planner')editDate(dayKey())
   else if(action.startsWith('date-'))editDate(action.slice(5))
   else if(action==='generate'){
@@ -2037,7 +2242,7 @@ function handle(action){
     }else if(!checkPractice(action==='forgotPractice'))return false
     enter('practice')
   }else if(action==='nextPractice'||action==='extra'){
-    if(action==='extra')s.practice.steps.push(stepFor(document.getElementById('extra').value))
+    if(action==='extra')s.practice.steps.push({...stepFor(document.getElementById('extra').value),source:'learner'})
     enter('practice')
     nextPractice()
   }
@@ -2063,7 +2268,7 @@ function handle(action){
   }else if(action==='start'||action==='planned'){
     const planned=action==='planned'?data.plans[dayKey()]:null
     if(action==='planned'&&!planned)return true
-    const selected=(planned||data.lists[data.selected].words.slice(0,data.count)).map(wordKey)
+    const selected=(planned||selectedWords()).map(wordKey)
     if(dueNow().some(r=>selected.includes(r.key)) && !confirm('These words have a due check. Studying now postpones the check and affects the comparison. Continue?'))return false
     start(null,planned)
   }else if(action==='review'){
