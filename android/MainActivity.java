@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.webkit.ValueCallback;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -14,15 +17,20 @@ import java.util.ArrayList;
 import android.webkit.JavascriptInterface;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 import android.util.Base64;
 import java.util.Locale;
+import java.util.Set;
+import java.util.UUID;
 import android.os.Bundle;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebChromeClient;
 import android.webkit.JsResult;
+import android.webkit.PermissionRequest;
 import android.app.AlertDialog;
 import android.graphics.Color;
 
@@ -31,11 +39,27 @@ import java.io.InputStream;
 import java.io.ByteArrayOutputStream;
 
 public final class MainActivity extends Activity {
+    private static final String LESSON_HOST = "kotoba.invalid";
+    private static final String LESSON_URL = "https://" + LESSON_HOST + "/";
+    private static final int SPEECH_PERMISSION = 42;
+    private static final int RECORD_PERMISSION = 43;
+    private static final int PICK_IMAGE = 44;
+    private static final int PICK_DOCUMENT = 45;
+    private static final String WORKBOOK = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    private ValueCallback<Uri[]> documentCallback;
+    private String[] requestedTypes;
+    private PermissionRequest recording;
+    private boolean recordPermissionPending;
+    private boolean resumed;
+    private PhotoReader photoReader;
+    private AlertDialog photoProgress;
     private WebView browser;
     private TextToSpeech speech;
     private boolean speechReady;
     private boolean destroyed;
     private int generation;
+    private String activeUtterance;
+    private boolean utteranceStarted;
     private String waitingText;
     private String waitingLanguage;
     private int waitingId;
@@ -73,7 +97,12 @@ public final class MainActivity extends Activity {
     }
 
     private void listenOnce(String language, int id) {
-        if (destroyed || !hasWindowFocus()) return;
+        if (destroyed) return;
+        if (!resumed || !hasWindowFocus() || recording != null || recordPermissionPending ||
+                permissionPending || id < 0) {
+            browser.evaluateJavascript("heard(" + id + ",[],'Return to the lesson and try again.')", null);
+            return;
+        }
         cancelListening();
         request = id;
         try {
@@ -84,7 +113,7 @@ public final class MainActivity extends Activity {
             }
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 permissionPending = true;
-                requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, 42);
+                requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, SPEECH_PERMISSION);
                 return;
             }
             recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
@@ -102,6 +131,7 @@ public final class MainActivity extends Activity {
                 public void onEvent(int type, Bundle params) {}
             });
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, language);
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
@@ -113,68 +143,325 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
-        if (code != 42 || !permissionPending) return;
-        boolean allowed = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+        boolean allowed = permissions.length == 1 && Manifest.permission.RECORD_AUDIO.equals(permissions[0]) &&
+            results.length == 1 && results[0] == PackageManager.PERMISSION_GRANTED;
+        if (code == RECORD_PERMISSION && recordPermissionPending) {
+            recordPermissionPending = false;
+            // The Android permission activity may return before our window regains focus.
+            if (allowed) grantRecordingIfFocused();
+            else if (recording != null) {
+                denyRecording();
+                explainMicrophoneSettings();
+            }
+            return;
+        }
+        if (code != SPEECH_PERMISSION || !permissionPending) return;
         transcript(request, null, allowed ? "Microphone enabled. Tap Speak to begin." :
             "Microphone permission denied. Type instead or enable it in Settings.");
+        if (!allowed) explainMicrophoneSettings();
+    }
+
+    private void explainMicrophoneSettings() {
+        if (destroyed || isFinishing() || shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO))
+            return;
+        Intent settings = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", getPackageName(), null));
+        new AlertDialog.Builder(this)
+            .setTitle("Microphone access is off")
+            .setMessage("You can keep studying by typing. To record or use on-device dictation, " +
+                "open Permissions in app settings and allow Microphone while using the app.")
+            .setPositiveButton("App settings", (dialog, which) -> {
+                try {
+                    startActivity(settings);
+                } catch (android.content.ActivityNotFoundException unavailable) {
+                    android.widget.Toast.makeText(this, "Open Settings, then Apps and Permissions.",
+                        android.widget.Toast.LENGTH_LONG).show();
+                }
+            })
+            .setNegativeButton("Keep studying", null).show();
+    }
+
+    private boolean isMicrophoneRequest(PermissionRequest pending) {
+        String[] resources = pending.getResources();
+        return isLessonOrigin(pending.getOrigin()) && resources.length == 1 &&
+            PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resources[0]);
+    }
+
+    private void grantRecordingIfFocused() {
+        if (recording == null || recordPermissionPending || !resumed || !hasWindowFocus()) return;
+        PermissionRequest pending = recording;
+        recording = null;
+        if (destroyed || isFinishing() || !isMicrophoneRequest(pending) ||
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pending.deny();
+            return;
+        }
+        pending.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+    }
+
+    private void denyRecording() {
+        PermissionRequest pending = recording;
+        recording = null;
+        if (pending != null) pending.deny();
+    }
+
+    // The stock SDK build has no ML Kit classpath. The Gradle build supplies this reader.
+    public interface PhotoReader {
+        void read(Activity owner, Uri photo, PhotoCallback callback);
+        default void cancel() {}
+    }
+
+    public interface PhotoCallback {
+        void result(String text, String error);
+    }
+
+    public final class StudyPhoto {
+        @JavascriptInterface public void pick() {
+            runOnUiThread(() -> {
+                if (destroyed || isFinishing() || !LESSON_URL.equals(browser.getUrl()) || photoReader != null) return;
+                if (documentCallback != null) {
+                    photoResult("", "Finish choosing a document first.");
+                    return;
+                }
+                if (!hasWindowFocus()) {
+                    photoResult("", "Return to the app and choose a photo again.");
+                    return;
+                }
+                try {
+                    photoReader = Class.forName(MainActivity.class.getPackage().getName() + ".JapanesePhotoReader")
+                        .asSubclass(PhotoReader.class).getDeclaredConstructor().newInstance();
+                } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
+                    photoResult("", "Photo recognition requires the Android build with Japanese OCR.");
+                    return;
+                }
+                Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                    .setType("image/*");
+                try {
+                    startActivityForResult(picker, PICK_IMAGE);
+                } catch (RuntimeException unavailable) {
+                    photoResult("", "Unable to open the photo picker. Try typing the text.");
+                }
+            });
+        }
+    }
+
+    private static String[] documentTypes(WebChromeClient.FileChooserParams params) {
+        if (params.getMode() != WebChromeClient.FileChooserParams.MODE_OPEN || params.isCaptureEnabled()) return null;
+        boolean plain = false;
+        for (String group : params.getAcceptTypes()) {
+            for (String type : group.split(",")) {
+                switch (type.trim().toLowerCase(Locale.ROOT)) {
+                    case ".txt": case ".text": case ".tab": case "text/plain":
+                        plain = true;
+                        break;
+                    case ".json": case "application/json":
+                        return new String[] {"application/json", "text/json", "text/plain"};
+                    case ".csv": case ".tsv": case ".xlsx": case "text/csv":
+                    case "text/tab-separated-values": case WORKBOOK:
+                        return new String[] {"text/plain", "text/csv", "text/tab-separated-values",
+                            "application/csv", "application/vnd.ms-excel", WORKBOOK, "application/octet-stream"};
+                    case ".jla": case "application/octet-stream":
+                        return new String[] {"application/octet-stream", "text/plain"};
+                }
+            }
+        }
+        return plain ? new String[] {"text/plain"} : null;
+    }
+
+    private void finishDocument(Uri uri) {
+        ValueCallback<Uri[]> callback = documentCallback;
+        documentCallback = null;
+        requestedTypes = null;
+        if (callback != null) callback.onReceiveValue(uri == null ? null : new Uri[] {uri});
+    }
+
+    private Uri selectedDocument(Intent data, String[] types) {
+        if (data == null || data.getClipData() != null ||
+                (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) return null;
+        Uri uri = data.getData();
+        if (uri == null || !"content".equals(uri.getScheme()) || uri.getAuthority() == null ||
+                !DocumentsContract.isDocumentUri(this, uri)) return null;
+        String mime = getContentResolver().getType(uri);
+        for (String allowed : types) if (allowed.equalsIgnoreCase(mime)) return uri;
+        return null;
+    }
+
+    @Override protected void onActivityResult(int code, int status, Intent data) {
+        super.onActivityResult(code, status, data);
+        if (code == PICK_DOCUMENT) {
+            if (destroyed || documentCallback == null) return;
+            if (status != RESULT_OK || isFinishing()) {
+                finishDocument(null);
+                return;
+            }
+            // A document provider can block while resolving the returned MIME type.
+            ValueCallback<Uri[]> pending = documentCallback;
+            String[] types = requestedTypes;
+            new Thread(() -> {
+                Uri selection = null;
+                try {
+                    selection = selectedDocument(data, types);
+                } catch (RuntimeException unavailable) {
+                    // Invalid result or inaccessible provider.
+                }
+                Uri result = selection;
+                runOnUiThread(() -> {
+                    if (destroyed || pending != documentCallback) return;
+                    finishDocument(!isFinishing() && LESSON_URL.equals(browser.getUrl()) ? result : null);
+                });
+            }, "Study document validation").start();
+            return;
+        }
+        if (code != PICK_IMAGE || destroyed || photoReader == null) return;
+        if (isFinishing() || !LESSON_URL.equals(browser.getUrl())) {
+            photoResult("", "");
+            return;
+        }
+        Uri uri = data == null ? null : data.getData();
+        if (status != RESULT_OK) {
+            photoResult("", "Photo selection canceled.");
+        } else if (uri == null || !"content".equals(uri.getScheme()) || uri.getAuthority() == null ||
+                (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) {
+            photoResult("", "Choose a local photo again.");
+        } else {
+            PhotoReader active = photoReader;
+            photoProgress = new AlertDialog.Builder(this)
+                .setTitle("Reading Japanese text")
+                .setMessage("Recognizing text on this device. You can edit the result before importing it.")
+                .setNegativeButton(android.R.string.cancel, (dialog, which) -> dialog.cancel())
+                .setOnCancelListener(dialog -> photoResult("", "Photo recognition canceled."))
+                .show();
+            try {
+                active.read(this, uri, (text, error) -> runOnUiThread(() -> {
+                    if (photoReader == active) photoResult(text, error);
+                }));
+            } catch (RuntimeException | LinkageError unavailable) {
+                photoResult("", "Photo recognition unavailable. Try typing the text.");
+            }
+        }
+    }
+
+    private void photoResult(String text, String error) {
+        if (destroyed) return;
+        if (photoReader != null) photoReader.cancel();
+        photoReader = null;
+        if (photoProgress != null) {
+            photoProgress.dismiss();
+            photoProgress = null;
+        }
+        if (isFinishing() || !LESSON_URL.equals(browser.getUrl())) return;
+        browser.evaluateJavascript("window.photoResult && window.photoResult(" +
+            JSONObject.quote(text) + "," + JSONObject.quote(error) + ")", null);
     }
 
     private void voiceError(int id) {
         if (!destroyed && id == generation) {
+            activeUtterance = null;
             browser.evaluateJavascript("voiceError(" + id + ")", null);
         }
     }
 
     private void speak(String text, String language, int id) {
-        if (destroyed) return;
+        if (destroyed || !resumed) return;
         generation = id;
+        activeUtterance = null;
+        waitingText = text;
+        waitingLanguage = language;
+        waitingId = id;
         if (speech == null) {
-            waitingText = text;
-            waitingLanguage = language;
-            waitingId = id;
             speech = new TextToSpeech(this, status -> runOnUiThread(() -> {
                 if (destroyed) return;
                 speechReady = status == TextToSpeech.SUCCESS;
                 if (speechReady) {
                     speech.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                        @Override public void onStart(String token) {}
-                        @Override public void onDone(String token) {}
+                        @Override public void onStart(String token) {
+                            runOnUiThread(() -> {
+                                if (destroyed || !resumed || utteranceStarted ||
+                                        !token.equals(activeUtterance) || waitingId != generation) return;
+                                utteranceStarted = true;
+                                browser.evaluateJavascript("window.Study?.speechStarted(" + generation + ")", null);
+                            });
+                        }
+                        @Override public void onDone(String token) {
+                            runOnUiThread(() -> {
+                                if (token.equals(activeUtterance)) activeUtterance = null;
+                            });
+                        }
                         @Override public void onError(String token) {
-                            runOnUiThread(() -> voiceError(Integer.parseInt(token)));
+                            runOnUiThread(() -> {
+                                if (token.equals(activeUtterance)) voiceError(generation);
+                            });
                         }
                     });
                 }
                 playPending();
             }));
         } else {
-            waitingText = text;
-            waitingLanguage = language;
-            waitingId = id;
-            if (speechReady) playPending();
-            else if (failedInit) voiceError(id);
+            if (speechReady || failedInit) playPending();
         }
     }
 
     private boolean failedInit;
+    // setLanguage alone can select an online default. Only pass text to an installed
+    // offline voice in the requested language, even when a network voice is preferred.
+    private boolean useLocalVoice(Locale locale) {
+        Set<Voice> voices = speech.getVoices();
+        if (voices == null) return false;
+        Voice selected = null;
+        for (Voice voice : voices) {
+            if (voice.isNetworkConnectionRequired() ||
+                    !locale.getLanguage().equals(voice.getLocale().getLanguage()) ||
+                    voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) continue;
+            if (selected == null) selected = voice;
+            if (locale.equals(voice.getLocale())) {
+                selected = voice;
+                break;
+            }
+        }
+        if (selected == null || speech.setVoice(selected) != TextToSpeech.SUCCESS) return false;
+        Voice actual = speech.getVoice();
+        return actual != null && selected.getName().equals(actual.getName()) &&
+            locale.getLanguage().equals(actual.getLocale().getLanguage()) && !actual.isNetworkConnectionRequired();
+    }
+
     private void playPending() {
         failedInit = !speechReady;
         if (waitingText == null) return;
         String text = waitingText;
         waitingText = null;
         Locale locale = "ja".equals(waitingLanguage) ? Locale.JAPAN : Locale.US;
-        if (!speechReady || speech.setLanguage(locale) < TextToSpeech.LANG_AVAILABLE ||
-                speech.speak(text, TextToSpeech.QUEUE_FLUSH, null, String.valueOf(waitingId)) == TextToSpeech.ERROR) {
-            voiceError(waitingId);
+        try {
+            if (speechReady && useLocalVoice(locale)) {
+                // JS playback IDs can repeat after reload. Match the exact native request too.
+                activeUtterance = UUID.randomUUID().toString();
+                utteranceStarted = false;
+                if (speech.speak(text, TextToSpeech.QUEUE_FLUSH, null, activeUtterance) == TextToSpeech.SUCCESS)
+                    return;
+            }
+        } catch (RuntimeException unavailable) {
+            // Some engines disappear or reject a voice while settings are changing.
         }
+        voiceError(waitingId);
     }
 
     private void stopVoice() {
         generation = -1;
+        activeUtterance = null;
         waitingText = null;
         if (speechReady) speech.stop();
     }
 
-    // Only local lesson content is loaded. Restrict the bridge to short prompts and numbered assets.
+    private static String audioAsset(String clip) {
+        if (clip == null) return null;
+        if (clip.matches("ja[0-9]{3}")) return "audio/" + clip + ".mp3";
+        if (clip.matches("audio/lesson/[a-z0-9-]+\\.mp3") || clip.matches("audio/ja[0-9]{3}\\.mp3"))
+            return clip;
+        return null;
+    }
+
+    // Accept numbered native clips and exact relative paths from course-audio.js.
     public final class LessonSpeech {
         @JavascriptInterface public void listen(String language, int id) {
             if (!"ja-JP".equals(language) && !"en-US".equals(language)) return;
@@ -186,12 +473,14 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public String clip(String reading) {
-            if (reading == null || !reading.matches("ja[0-9]{3}")) return "";
-            try (InputStream stream = getAssets().open("audio/" + reading + ".mp3");
+            String path = audioAsset(reading);
+            if (path == null) return "";
+            try (InputStream stream = getAssets().open(path);
                  ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[8192];
                 int count;
                 while ((count = stream.read(buffer)) != -1) bytes.write(buffer, 0, count);
+                if (bytes.size() == 0) return "";
                 return "data:audio/mpeg;base64," + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
             } catch (IOException missing) {
                 return "";
@@ -209,11 +498,54 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private static boolean isLessonOrigin(Uri uri) {
+        return uri != null && "https".equals(uri.getScheme()) && LESSON_HOST.equals(uri.getEncodedAuthority());
+    }
+
+    // The JavaScript interfaces are visible to every frame. Keep the two inline
+    // bootstrap scripts trusted without permitting injected handlers or subframes.
+    private static String offlinePage(String html) {
+        String nonce = UUID.randomUUID().toString();
+        String policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; " +
+            "script-src 'self' 'nonce-" + nonce + "'; style-src 'self' 'unsafe-inline'; " +
+            "img-src 'self' data: blob:; media-src 'self' data: blob:; manifest-src 'self'; " +
+            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'none'\">";
+        // Keep the doctype first so WebView uses standards mode.
+        int position = html.indexOf("<meta");
+        if (position < 0) throw new IllegalStateException("Missing lesson metadata");
+        return html.substring(0, position) + policy +
+            html.substring(position).replace("<script>", "<script nonce=\"" + nonce + "\">");
+    }
+
+    // Serve relative scripts and styles from the APK while keeping the existing storage origin.
+    private WebResourceResponse lessonAsset(Uri uri) {
+        String path = uri.getPath();
+        if (isLessonOrigin(uri) && path != null && path.matches("/[a-zA-Z0-9_./-]+") &&
+                !path.contains("..") && !path.contains("//")) {
+            String type = null;
+            if (path.endsWith(".js")) type = "application/javascript";
+            else if (path.endsWith(".css")) type = "text/css";
+            else if (path.endsWith(".json")) type = "application/json";
+            else if (path.endsWith(".webmanifest")) type = "application/manifest+json";
+            else if (path.endsWith(".png")) type = "image/png";
+            else if (path.endsWith(".svg")) type = "image/svg+xml";
+            else if (audioAsset(path.substring(1)) != null) type = "audio/mpeg";
+            if (type != null) {
+                try {
+                    return new WebResourceResponse(type, null, getAssets().open(path.substring(1)));
+                } catch (IOException missing) { }
+            }
+        }
+        return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", null, null);
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().setStatusBarColor(Color.rgb(24, 56, 55));
         browser = new WebView(this);
+        browser.setImportantForAutofill(WebView.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        browser.setSaveEnabled(false);
         setContentView(browser);
         if (android.os.Build.VERSION.SDK_INT >= 35) {
             browser.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -229,17 +561,67 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setBlockNetworkLoads(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setDomStorageEnabled(true);
         settings.setJavaScriptEnabled(true);
         browser.addJavascriptInterface(new LessonSpeech(), "LessonSpeech");
+        browser.addJavascriptInterface(new StudyPhoto(), "StudyPhoto");
         browser.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return lessonAsset(request.getUrl());
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return true;
             }
         });
         browser.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                    FileChooserParams params) {
+                if (destroyed || !resumed || isFinishing() || !hasWindowFocus() || view != browser ||
+                        !LESSON_URL.equals(view.getUrl()) || documentCallback != null || photoReader != null ||
+                        recording != null || recordPermissionPending || permissionPending || recognizer != null)
+                    return false;
+                String[] types = documentTypes(params);
+                if (types == null) return false;
+                Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*")
+                    .putExtra(Intent.EXTRA_MIME_TYPES, types)
+                    .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                documentCallback = callback;
+                requestedTypes = types;
+                try {
+                    startActivityForResult(picker, PICK_DOCUMENT);
+                } catch (RuntimeException unavailable) {
+                    finishDocument(null);
+                }
+                return true;
+            }
+
+            @Override public void onPermissionRequest(PermissionRequest pending) {
+                if (destroyed || !resumed || isFinishing() || !hasWindowFocus() || recording != null ||
+                        recordPermissionPending || permissionPending || recognizer != null ||
+                        !isMicrophoneRequest(pending)) {
+                    pending.deny();
+                    return;
+                }
+                recording = pending;
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    grantRecordingIfFocused();
+                    return;
+                }
+                recordPermissionPending = true;
+                requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, RECORD_PERMISSION);
+            }
+
+            @Override public void onPermissionRequestCanceled(PermissionRequest pending) {
+                if (recording == pending) recording = null;
+            }
+
             @Override
             public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
                 new AlertDialog.Builder(MainActivity.this)
@@ -255,7 +637,7 @@ public final class MainActivity extends Activity {
             byte[] chunk = new byte[8192];
             int count;
             while ((count = input.read(chunk)) != -1) buffer.write(chunk, 0, count);
-            browser.loadDataWithBaseURL("https://kotoba.invalid/", buffer.toString("UTF-8"),
+            browser.loadDataWithBaseURL(LESSON_URL, offlinePage(buffer.toString("UTF-8")),
                                          "text/html", "UTF-8", null);
         } catch (IOException ex) {
             throw new IllegalStateException("Unable to open the bundled lesson", ex);
@@ -264,25 +646,52 @@ public final class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        browser.evaluateJavascript("document.querySelector('[data-act=pause]')?.click()", value -> {
-            if (isFinishing()) return;
+        browser.evaluateJavascript("(()=>{const modal=document.querySelector('dialog.voice-dialog[open]');" +
+            "if(modal){modal.close();return true}document.querySelector('[data-act=pause]')?.click();return false})()", value -> {
+            if (destroyed || isFinishing() || "true".equals(value)) return;
             moveTaskToBack(true);
         });
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        grantRecordingIfFocused();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) grantRecordingIfFocused();
+    }
+
     @Override
     protected void onPause() {
+        resumed = false;
         if (recognizer != null) cancelListening();
         stopVoice();
-        if (!permissionPending) browser.evaluateJavascript("if(window.stopAudio){stopAudio();cover()}", null);
+        // Let the user preview an interrupted take, without committing it to storage.
+        browser.evaluateJavascript("document.querySelector('dialog.voice-dialog[open] [data-action=stop]:enabled')?.click()", null);
+        if (!permissionPending && !recordPermissionPending)
+            browser.evaluateJavascript("if(window.stopAudio){stopAudio();cover()}", null);
         super.onPause();
+    }
+
+    @Override protected void onStop() {
+        denyRecording();
+        super.onStop();
     }
 
     @Override
     protected void onDestroy() {
         destroyed = true;
+        finishDocument(null);
         cancelListening();
         if (speech != null) speech.shutdown();
+        denyRecording();
+        if (photoProgress != null) photoProgress.dismiss();
+        if (photoReader != null) photoReader.cancel();
+        photoReader = null;
+        browser.removeJavascriptInterface("StudyPhoto");
         browser.removeJavascriptInterface("LessonSpeech");
         browser.destroy();
         super.onDestroy();

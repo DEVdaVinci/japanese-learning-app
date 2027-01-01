@@ -3,20 +3,38 @@ const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright-core')
 const fs = require('node:fs')
 const assert = require('node:assert/strict')
 
+const types={
+  js:'text/javascript', css:'text/css', webmanifest:'application/manifest+json',
+  json:'application/json', mp3:'audio/mpeg', md:'text/markdown', txt:'text/plain',
+  png:'image/png', svg:'image/svg+xml', webp:'image/webp', ico:'image/x-icon'
+}
+
 async function run(){
   const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true})
   try{
-    const page=await browser.newPage({viewport:{width:360,height:780}})
+    const page=await browser.newPage({viewport:{width:360,height:780},serviceWorkers:'block'})
     page.setDefaultTimeout(5000)
     const errors=[]
-    page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)})
+    page.on('pageerror',e=>{errors.push(e.message);console.error(e.stack||e.message)})
+    page.on('requestfailed',request=>{
+      if(['stylesheet','script'].includes(request.resourceType()))errors.push(request.url())
+    })
     page.on('dialog',dialog=>dialog.accept())
     let old=process.env.PREVIOUS_HTML
-    await page.route('https://study.invalid/**',r=>{
-      const path=new URL(r.request().url()).pathname.slice(1)
-      if(!path)return r.fulfill({contentType:'text/html; charset=utf-8',body:fs.readFileSync(old||'index.html')})
-      if(/^audio\/ja\d+.mp3$/.test(path))return r.fulfill({contentType:'audio/mpeg',body:fs.readFileSync(path)})
-      return r.abort()
+    // Exercise subdirectory installs. Only the intercepted origin supplies assets.
+    const base=new URL('https://study.invalid/lesson/')
+    await page.context().route('**/*',r=>{
+      const url=new URL(r.request().url())
+      if(!url.href.startsWith(base.href))return r.abort()
+      const path=decodeURIComponent(url.pathname).slice(base.pathname.length)
+      if(!path || path==='index.html'){
+        return r.fulfill({contentType:'text/html; charset=utf-8',body:fs.readFileSync(old||'index.html')})
+      }
+      const allowed=/^[\w.-]+\.(js|css|webmanifest)$/.test(path) ||
+        (/^(audio|icons|course)\/[\w./ -]+$/.test(path) && !path.includes('..'))
+      if(!allowed || !fs.existsSync(path) || !fs.statSync(path).isFile())return r.abort()
+      const contentType=types[path.split('.').pop()] || 'application/octet-stream'
+      return r.fulfill({contentType,body:fs.readFileSync(path)})
     })
     const state=()=>page.evaluate(()=>screen)
     async function act(id){
@@ -30,7 +48,7 @@ async function run(){
       assert.equal(await page.evaluate(()=>data.run.practice.result.ok),true,text)
       await act('nextPractice')
     }
-    await page.goto('https://study.invalid/')
+    await page.goto(base.href)
     await page.waitForFunction(()=>ready)
     if(old){
       await act('start')
@@ -40,12 +58,28 @@ async function run(){
       await page.reload()
       await page.waitForFunction(()=>ready)
       await act('resume')
-      await act('card')
+      // Older builds paused on the card. Newer ones save the exact exercise.
+      if(await state()==='learn')await act('card')
+      assert.equal(await state(),'practice')
       await answer('student')
       await act('pause')
       await act('stop')
       await act('today')
     }
+    assert.deepEqual(errors,[])
+    await page.evaluate(async()=>{
+      for(const link of document.querySelectorAll('link[rel=stylesheet]')){
+        if(!link.sheet)throw Error('Missing stylesheet: '+link.href)
+      }
+      const manifest=await fetch(document.querySelector('link[rel=manifest]').href)
+      const {icons}=await manifest.json()
+      const files=icons.map(icon=>new URL(icon.src,manifest.url))
+      files.push('sw.js','audio/ja000.mp3')
+      for(const file of files){
+        const response=await fetch(file)
+        if(!response.ok || !(await response.blob()).size)throw Error('Missing asset: '+file)
+      }
+    })
     await act('planner')
     await page.fill('[data-pref=goal]','2')
     await act('generate')

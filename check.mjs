@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 
@@ -229,3 +229,33 @@ function checkKanaTrial(){
   console.log('Incremental history, trial assignment, partial lessons, timing and missing outcomes passed.')
 }
 checkKanaTrial()
+
+function checkOfflineAssets(){
+  const base = new URL('https://study.invalid/lesson/')
+  function asset(ref, parent=base){
+    const url = new URL(ref, parent)
+    assert(url.href.startsWith(base.href), 'Asset must stay under the app prefix: '+ref)
+    const path = decodeURIComponent(url.pathname.slice(base.pathname.length))
+    const bytes = readFileSync(path)
+    assert(bytes.length, 'Empty asset: '+path)
+    return bytes
+  }
+
+  const scripts = []
+  for(const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)){
+    const src = match[1].match(/\bsrc=["']([^"']+)["']/i)
+    scripts.push(src ? asset(src[1]).toString('utf8') : match[2])
+  }
+  // Classic scripts share a global scope and must coexist with the inline lesson.
+  new vm.Script(scripts.join('\n;\n'))
+  for(const name of readdirSync('.')){
+    if(name.endsWith('.js'))new vm.Script(readFileSync(name,'utf8'),{filename:name})
+    if(name.endsWith('.webmanifest')){
+      const manifest = JSON.parse(asset(name))
+      for(const icon of manifest.icons)asset(icon.src,new URL(name,base))
+    }
+  }
+  for(const [,ref] of html.matchAll(/<link\b[^>]*\bhref=["']([^"']+)["']/gi))asset(ref)
+  console.log('Classic scripts, linked files and manifest icons passed under a URL prefix.')
+}
+checkOfflineAssets()

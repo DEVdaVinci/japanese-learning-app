@@ -1,0 +1,259 @@
+// node recovery-test.mjs
+// Set PLAYWRIGHT_CORE and CHROME as for browser-check.cjs to include the isolated IndexedDB test.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {createRequire} from 'node:module'
+import {webcrypto, createHash} from 'node:crypto'
+import vm from 'node:vm'
+
+const source = readFileSync(new URL('./recovery.js', import.meta.url), 'utf8')
+const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8')
+const window = {crypto: webcrypto}
+// Exercise private helpers without adding a second public API to the app.
+vm.runInNewContext(source.replace('Object.freeze({open})', '({open, backup, parse, preview})'),
+  {window, TextEncoder, structuredClone})
+const {backup, parse, preview} = window.Recovery
+const at = 1700000000000
+const word = ['ねこ', 'cat']
+const key = JSON.stringify(word)
+const first = [{mode: 'kana', count: 1, cue: 'text'}]
+const prefs = {first, fix: first, goal: 6, budget: 15, auto: false, guided: true, speak: false, boundary: true}
+const session = {id: at, name: 'Synthetic', method: 'Adaptive', count: 2, at: at + 50,
+  tracked: true, complete: false, breaks: [], prefs, ms: 50, summary: [{n: 2, right: 1, title: 'Words 1–2'}]}
+const local = {revision: 77, method: 'Adaptive', count: 2, selected: 0, prefs, run: null,
+  course: {events: [{key: 'hira/0/1', skill: 'kana reading', at, verified: true, verdict: 'correct'}],
+    completed: ['hira/0'], ratings: {}, overrides: [], settings: {threshold: 90, maxDays: 60, interval: 7, retries: 1}},
+  lists: [{name: 'Synthetic', words: [word, ['いぬ', 'dog']]}], sessions: [session],
+  plans: {'2026-05-05': [word]}, previews: [{at, key, lang: 'ja'}]}
+const practice = [
+  {at, key, word, session: at, kind: 'model', ms: 1, method: 'Adaptive', plays: [{at, lang: 'ja'}]},
+  {at, key, word, session: at, kind: 'initial', mode: 'kana', ms: 49, method: 'Adaptive',
+    ok: true, answer: 'ねこ', guesses: undefined}
+]
+const file = await backup(local, practice)
+const json = value => JSON.parse(JSON.stringify(value))
+
+test('v1 round trip preserves chronology even when timestamps and words coincide', async () => {
+  const decoded = await parse(file)
+  assert.deepEqual(json(decoded.local), json(local))
+  assert.deepEqual(json(decoded.practice), json(practice))
+  const source = {local: {...local, revision: 1}, stored: {practice}}
+  const {same, id} = await preview(source, file)
+  assert(same)
+  source.stored = {practice: [], last: {id}}
+  const next = await preview(source, file)
+  assert(!next.same && next.replay)
+})
+
+test('a paused lesson retains its exercise, partial answer, and pen strokes', async () => {
+  const run = {...session, id: at + 123, words: local.lists[0].words, methods: ['Adaptive', 'Adaptive'],
+    repeated: [true, false], queue: [0, 1], pos: 0, step: 0, attempt: 0, plan: [{items: [0, 1]}],
+    results: [], missing: [], elapsed: 5, total: 7, page: 'practice', reason: 'Paused',
+    practice: {i: 0, steps: first, index: 0, rep: 0, tries: 0, answer: 'ね', strokes: [[[1, 2]]]}}
+  const saved = await parse(await backup({...local, run}, practice))
+  assert.deepEqual(json(saved.local.run), json(run))
+  await assert.rejects(backup({...local, run: {...run, pos: 99}}, practice), /invalid/)
+})
+
+test('incomplete, damaged, incompatible and malformed rechecksummed files fail closed', async () => {
+  await assert.rejects(parse(file.slice(0, -2)), /incomplete/i)
+  await assert.rejects(parse(file.replace('Synthetic', 'Changed')), /checksum/i)
+  await assert.rejects(parse(file.replace('"version":1', '"version":2')), /v1/)
+  for (const mutate of [
+    x => x.local.lists = [],
+    x => x.local.selected = -1,
+    x => x.local.prefs.first[0].count = '3" onfocus="oops',
+    x => x.local.plans['<img>'] = [word],
+    x => x.local.sessions[0].summary[0].title = '<script>',
+    x => x.local.course.settings.threshold = '<img>',
+    x => x.local.course.events = [null],
+    x => x.local.sessions[0].breaks = [{start: 1, end: 2, reason: '<img>'}],
+    x => x.practice[0].kind = 'constructor',
+    x => x.practice[0].key = 'mismatch',
+    x => x.practice[0].plays[0].lang = '<img>',
+    x => x.practice[0].ms = -1,
+    x => x.practice[0].position = '"><img>',
+    x => x.local.extra = JSON.parse('{"__proto__":true}')
+  ]) {
+    const payload = JSON.parse(file)
+    delete payload.sha256
+    mutate(payload)
+    payload.sha256 = createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+    await assert.rejects(parse(JSON.stringify(payload)), /invalid/)
+  }
+})
+
+const browserOptions = {skip: !process.env.CHROME && 'Set CHROME and PLAYWRIGHT_CORE for the browser test'}
+test('offline overlay, interrupted transfers, concurrency, rollback and idempotence', browserOptions, async t => {
+  const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
+  const browser = await chromium.launch({headless: true, executablePath: process.env.CHROME})
+  t.after(() => browser.close())
+  const context = await browser.newContext({viewport: {width: 360, height: 740}, serviceWorkers: 'block'})
+  const errors = []
+  // A fresh browser context and synthetic origin only. Intercept every request locally.
+  const url = 'https://recovery.invalid/'
+  const startupTimeout = 30000
+  await context.route('**/*', r => r.request().url() === url ?
+    r.fulfill({contentType: 'text/html; charset=UTF-8', body: html.replace(/<script src=.*?<\/script>/g, '')}) :
+    r.abort())
+  async function waitForStudy(page, revision) {
+    // An HTML load can precede the app's IndexedDB read. On restore, also
+    // require a fresh document, even though navigation keeps the same URL.
+    await page.waitForFunction(expected =>
+      !document.beforeRestore && document.readyState === 'complete' &&
+      typeof ready !== 'undefined' && ready &&
+      (expected === undefined || data.revision === expected),
+    revision, {timeout: startupTimeout})
+  }
+  async function tab() {
+    const page = await context.newPage()
+    page.on('pageerror', error => errors.push(error.message))
+    page.setDefaultTimeout(5000)
+    page.setDefaultNavigationTimeout(startupTimeout)
+    await page.addInitScript({content: source})
+    await page.goto(url)
+    await waitForStudy(page)
+    return page
+  }
+  const page = await tab()
+  const open = () => page.evaluate(() => window.Recovery.open(db, data, log))
+  const panel = page.locator('#jla-recovery')
+  const button = action => panel.locator('[data-do="' + action + '"]')
+  const click = action => button(action).click()
+  const text = expected => panel.getByText(expected).first().waitFor()
+  const close = async () => {
+    await click('close')
+    await panel.waitFor({state: 'detached'})
+  }
+  async function upload(content) {
+    await panel.locator('input[type=file]').setInputFiles({
+      name: 'fixture.json', mimeType: 'application/json', buffer: Buffer.from(content)
+    })
+  }
+  async function stored() {
+    return page.evaluate(async () => new Promise((resolve, reject) => {
+      const tx = db.transaction(['state', 'practice'])
+      const state = tx.objectStore('state')
+      const rows = ['local', 'recovery.pending', 'recovery.previous', 'recovery.last',
+        'recovery.saved', 'unrelated'].map(k => state.get(k))
+      const history = tx.objectStore('practice').getAll()
+      tx.onabort = () => reject(tx.error)
+      tx.oncomplete = () => {
+        const [local, pending, previous, last, saved, unrelated] = rows.map(row => row.result)
+        resolve({local, pending, previous, last, saved, unrelated, practice: history.result})
+      }
+    }))
+  }
+  async function confirm() {
+    await panel.locator('input[type=checkbox]').check()
+    await click('restore')
+  }
+  async function commit(revision) {
+    await page.evaluate(() => { document.beforeRestore = true })
+    await confirm()
+    await waitForStudy(page, revision)
+    const persisted = await stored()
+    assert.equal(persisted.local.revision, revision)
+    assert.equal(persisted.last.revision, revision)
+    assert.equal(persisted.pending, undefined)
+    assert.deepEqual(await page.evaluate(() => log), persisted.practice)
+    return persisted
+  }
+
+  await open()
+  await click('save')
+  await text('Device backup saved.')
+  assert.equal((await stored()).local, undefined)
+  await page.keyboard.press('Escape')
+  await panel.waitFor({state: 'detached'})
+  // Create a real paused app session in this otherwise empty test database.
+  await page.evaluate(async () => {
+    db.transaction('state', 'readwrite').objectStore('state').put(42, 'unrelated')
+    start()
+    finishCard()
+    data.run.practice.answer = 'partial'
+    pauseRun('Paused')
+    await save()
+  })
+  const before = await stored()
+  await open()
+  await click('export')
+  const exported = await panel.locator('textarea').inputValue()
+  assert.deepEqual(json((await parse(exported)).local), json(before.local))
+  await click('home')
+  await upload(file.slice(0, -1))
+  await text(/incomplete/i)
+  assert.deepEqual(await stored(), before)
+  await upload(file)
+  await text('Compare profiles')
+  assert(await button('restore').isDisabled())
+  assert(await panel.evaluate(d => d.scrollWidth <= d.clientWidth + 1))
+  const staged = await stored()
+  assert.equal(staged.pending.file, file)
+  assert.deepEqual(staged.local, before.local)
+  await close()
+  await page.reload()
+  await waitForStudy(page)
+  await open()
+  await text(/Resumed an unfinished/)
+  // Abort after clear, adds, rollback and local writes were issued.
+  await page.evaluate(() => {
+    const original = IDBObjectStore.prototype.delete
+    IDBObjectStore.prototype.delete = function (key) {
+      const request = original.call(this, key)
+      if (key === 'recovery.pending') {
+        IDBObjectStore.prototype.delete = original
+        request.onsuccess = () => this.transaction.abort()
+      }
+      return request
+    }
+  })
+  await confirm()
+  await text(/interrupted/)
+  assert.deepEqual(await stored(), staged)
+  const other = await tab()
+  await other.evaluate(() => save())
+  const changed = await stored()
+  await click('restore')
+  await text(/Study data changed/)
+  assert.deepEqual(await stored(), changed)
+  await close()
+  await page.reload()
+  await waitForStudy(page)
+  await open()
+  await text(/profile changed after/)
+  await click('discard')
+  await text(/Preview discarded/)
+  await panel.locator('summary').click()
+  await panel.locator('textarea').fill(file)
+  await click('paste')
+  await text('Compare profiles')
+  const after = await commit(changed.local.revision + 1)
+  assert.equal(after.local.lists[0].name, 'Synthetic')
+  assert.deepEqual(after.practice, json(practice))
+  assert.equal(after.unrelated, 42)
+  assert.equal(after.saved, before.saved)
+  assert.deepEqual(json((await parse(after.previous)).local), json(changed.local))
+  assert.match(await other.evaluate(() => save().catch(e => e.message)), /Another tab/)
+  await open()
+  await upload(file)
+  await text(/already matches/)
+  assert.deepEqual(await stored(), after)
+  await close()
+  await page.evaluate(() => { data.prefs.goal = 7; return save() })
+  await open()
+  await upload(file)
+  await text(/already restored/)
+  assert(await button('restore').isDisabled())
+  await click('discard')
+  await text(/Preview discarded/)
+  assert.equal((await stored()).local.prefs.goal, 7)
+  await click('previous')
+  await text('Compare profiles')
+  const reverted = await commit(after.local.revision + 2)
+  assert.deepEqual(reverted.local, {...changed.local, revision: after.local.revision + 2})
+  assert.deepEqual(reverted.practice, changed.practice)
+  assert.equal(await page.evaluate(() => screen), 'paused')
+  assert.deepEqual(errors, [])
+})

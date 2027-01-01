@@ -1,0 +1,84 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+def releaseName = file('../VERSION').getText('UTF-8').trim()
+if (!(releaseName ==~ /(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)/)) {
+    throw new GradleException('Expected major.minor.patch')
+}
+def (major, minor, patch) = releaseName.tokenize('.').collect { it.toBigInteger() }
+def releaseCode = major * 1000000 + minor * 1000 + patch
+if (minor >= 1000 || patch >= 1000 || releaseCode < 1 || releaseCode > 2100000000) {
+    throw new GradleException('Version outside the supported Android range')
+}
+
+// Keep Gradle output and generated resources outside the Java source tree.
+def sourceDir = layout.buildDirectory.dir('generated/lessonJava')
+def stageJava = tasks.register('stageJava', Sync) {
+    from(projectDir) {
+        include 'MainActivity.java', 'ocr/*.java'
+    }
+    into sourceDir
+}
+
+def assetDir = layout.buildDirectory.dir('generated/lessonAssets')
+def manifestDir = layout.buildDirectory.dir('generated/lessonManifest')
+def copyLessons = tasks.register('copyLessons', Sync) {
+    from('..') {
+        include 'index.html', '*.js', '*.css', '*.webmanifest', 'icons/*.png', 'course/**'
+        include 'audio/*.mp3', 'audio/lesson/**', 'audio/README.md', 'audio/LICENSE.txt'
+        exclude '*-test.js', '*-check.js', '*.test.js', '*.spec.js'
+    }
+    into assetDir
+}
+
+// AGP takes the package and SDK levels from the DSL. Keep the shared aapt2 manifest usable.
+def prepareManifest = tasks.register('prepareLessonManifest', Sync) {
+    from 'AndroidManifest.xml'
+    into manifestDir
+    filter { line ->
+        if (line.contains('<uses-sdk ')) return null
+        line.replaceFirst(/package="[^"]+"/, '')
+    }
+}
+
+android {
+    namespace 'io.github.devdavinci.japaneselearninggap'
+    compileSdk 35
+    androidResources {
+        noCompress += 'mp3'
+    }
+    defaultConfig {
+        applicationId 'io.github.devdavinci.japaneselearninggap'
+        minSdk 26
+        targetSdk 35
+        versionCode releaseCode.intValue()
+        versionName releaseName
+    }
+    sourceSets {
+        main {
+            manifest.srcFile manifestDir.get().file('AndroidManifest.xml').asFile
+            java.srcDirs = [sourceDir.get().asFile]
+            java.include 'MainActivity.java', 'ocr/*.java'
+            res.srcDirs = ['res']
+            assets.srcDirs = [assetDir.get().asFile]
+        }
+        release.manifest.srcFile 'offline/AndroidManifest.xml'
+    }
+}
+
+// Only expose the unsigned release variant with the offline manifest overlay.
+androidComponents {
+    beforeVariants(selector().withBuildType('debug')) { variant ->
+        variant.enable = false
+    }
+}
+
+tasks.named('preBuild') {
+    dependsOn stageJava, copyLessons, prepareManifest
+}
+
+dependencies {
+    // The Japanese model ships in the APK, including on devices without Play Services.
+    implementation 'com.google.mlkit:text-recognition-japanese:16.0.1'
+}

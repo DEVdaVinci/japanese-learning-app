@@ -3,6 +3,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Japanese Learning App</title>
+<link rel="manifest" href="app.webmanifest">
+<link rel="stylesheet" href="study.css">
 <style>
 *{box-sizing:border-box}
 :root{--ink:#183837;--muted:#566b67;--line:#d7dfd6;--paper:#fbfaf5;--accent:#ad4228;--pale:#e6eee5}
@@ -218,7 +220,7 @@ function matchesMeaning(word,input,words){
 }
 function grade(items,answers,kind){
  const used=new Set()
- const matches=(i,ja,en)=>(kind==='meaning'||acceptsKana(lesson[i][0],ja))&&(kind==='spelling'||lesson[i].slice(1).some(m=>norm(m)===norm(en)))
+ const matches=(i,ja,en)=>(kind==='meaning'||acceptsKana(lesson[i][0],ja))&&(kind==='spelling'||matchesMeaning(lesson[i],en,items.map(j=>lesson[j])))
  const order=ids(items.length).sort((a,b)=>Number(matches(items[b],...answers[b]))-Number(matches(items[a],...answers[a])))
  const scored=[]
  for(const idx of order){
@@ -1021,7 +1023,7 @@ function listenButtons(word,language='both',conceal=false){
   const make=(lang,title)=>`<button type="button" data-audio="${id}" data-language="${lang}" aria-label="Play ${lang==='ja'?'Japanese':'English'} · ${conceal?'prompt':escapeText(word[lang==='ja'?0:1])}">▶ ${title}</button>`
   const native=nativeReadings.has(word[0])
   return `<div class="listen">
-    ${language==='en'?'':make('ja',native?'Japanese · Native':'Japanese · Device')}
+    ${language==='en'?'':make('ja',native?'Japanese · Recording':'Japanese · Device')}
     ${language==='ja'?'':make('en','English')}
     <small role="status"></small></div>`
 }
@@ -1037,6 +1039,7 @@ function stopAudio(){
 }
 function voiceError(id){
   if(id!==playId)return
+  if(screen==='course')window.Study?.playbackError()
   const el=app.querySelector('[data-playing] small')
   if(el)el.textContent='Install or enable a voice for this language in text-to-speech settings, then try again.'
 }
@@ -1050,9 +1053,9 @@ function readAloud(value,lang,id){
   const utterance=new SpeechSynthesisUtterance(value)
   utterance.lang=lang==='ja'?'ja-JP':'en-US'
   const voices=speechSynthesis.getVoices().filter(v=>v.lang.split(/[-_]/)[0]===lang)
-  const preferred=voices.find(v=>v.localService)||voices[0]
+  const preferred=voices.find(v=>v.localService)
   if(preferred)utterance.voice=preferred
-  else if(speechSynthesis.getVoices().length)return voiceError(id)
+  else return voiceError(id)
   utterance.onerror=()=>voiceError(id)
   speechSynthesis.speak(utterance)
 }
@@ -1106,7 +1109,7 @@ function listenList(){
   const selected=data.lists[data.selected]
   const count=selected.words.filter(w=>nativeReadings.has(w[0])).length
   return `${marker('Pronunciation')}<h1>${escapeText(selected.name)}</h1>
-    <p>${count} of ${selected.words.length} Japanese words have native recordings. Other words and English use device voices.</p>
+    <p>${count} of ${selected.words.length} Japanese words have bundled recordings. Other words and English use installed local voices.</p>
     <div class="actions">${button('library','← Library','secondary')}${primary('today','Set up lesson')}</div>
     <section class="card">${selected.words.map(([ja,en])=>`<div class="listenrow">
       <div><strong lang="ja">${escapeText(ja)}</strong><br>${escapeText(en)}</div>
@@ -1266,15 +1269,16 @@ function checkPractice(forgot=false,selfRating=null){
     return false
   }
   const word=lesson[d.i]
-  const ok=selfRating??matchesStep(word,mode,answer,lesson)
+  const mark=strictVocabulary(s)?window.LegacyGrade.practice(s,d.i,mode,answer,selfRating):null
+  const ok=mark?mark.ok:(selfRating??matchesStep(word,mode,answer,lesson))
   const selfChecked=selfRating!==null
   const guesses=d.guesses
   const matchedChoices=guesses?.flatMap((v,i)=>matchesStep(word,mode,v.text,lesson)?[i]:[])
   observe(d.i,d.fix?'corrective':'initial',consume(),{mode,requested:t.mode,cue:t.cue,
     source:t.source||'routine',readInstead:!!d.readInstead,
-    attempt:++d.tries,step:d.index+1,rep:d.rep+1,answer,ok,guesses,matchedChoices,selfChecked,assisted:!!d.assisted||t.cue==='copy'})
+    attempt:++d.tries,step:d.index+1,rep:d.rep+1,answer,ok,...mark,guesses,matchedChoices,selfChecked,assisted:!!d.assisted||t.cue==='copy'})
   delete d.comparing
-  d.result={ok,answer,mode,guesses,matchedChoices,selfChecked}
+  d.result={ok,...mark,answer,mode,guesses,matchedChoices,selfChecked}
   d.answer=''
   delete d.guesses
   return true
@@ -1286,7 +1290,7 @@ function nextPractice(){
   else observe(d.i,'confirmation',consume())
   delete d.result
   d.strokes=[]
-  if(!ok){
+  if(ok===false){
     d.assisted=true
     d.readInstead=false
     return
@@ -1309,10 +1313,30 @@ function sequence(key,title){
     ${button('append-'+key,'+ Add field','secondary')}</section>`
 }
 const toggle=(key,text)=>`<label class="choice"><input type="checkbox" data-pref="${key}" ${data.prefs[key]?'checked':''}>${text}</label>`
+function strictVocabulary(run){
+  return run?.strictLegacy===1 && window.LegacyGrade.enabled(run)
+}
+function strictInstruction(run,mode,id){
+  if(!strictVocabulary(run))return ''
+  const hint=mode==='en'?window.LegacyGrade.meaningPrompt(run.words[id]):
+    mode==='rebuild'?window.LegacyGrade.englishPrompt:
+    mode==='choice'?'Choose the English label from this card.':
+    ['kana','ink'].includes(mode)?window.LegacyGrade.kanaPrompt:''
+  return hint?`<p class="note">${escapeText(hint)}</p>`:''
+}
+// The v1 recovery format expects n to be the total number presented (at least one).
+// Only include verified results in the displayed denominator.
+function roundCount(row,full=false){
+  const open=Number.isSafeInteger(row.ungraded)&&row.ungraded>0&&row.ungraded<=row.n?row.ungraded:0
+  const n=row.n-open
+  const count=full?(n?row.right+' of '+n+' correct':'No graded answers'):ratio({right:row.right,n})
+  return count+(open?' · '+open+' ungraded':'')
+}
 function settings(){
   const p=data.prefs
   return `<section class="focus">${marker('Practice settings')}<h1>How you practise</h1>
     ${toggle('auto','Play Japanese on study cards and the prompt language on questions')}
+    ${window.LegacyGrade.setting(p)}
     <div class="card"><h2>Exercises</h2>
     <label>Routine<select id="routine">${option('guide','Guided',p.guided)}${option('custom','Build my own',!p.guided)}</select></label>
     ${p.guided?`<p class="note">Type the English meaning once, then the kana once. Type kana twice during corrections or when any of the last three kana checks was missed or rated Hard.</p>
@@ -1339,10 +1363,17 @@ function practice(){
       <p>Check the characters, small kana and long vowels. Your rating is saved as a self-check.</p>
       <div class="actions">${primary('inkMatch','I wrote it correctly') }${button('inkMiss','Try again','secondary')}</div>`
   }
+  if(r?.ok===null && strictVocabulary(data.run)){
+    return head+`<h1>Compare your answer</h1><p>${escapeText(r.answer||'Skipped')}</p>
+      ${window.LegacyGrade.correction(r,word)}
+      ${listenButtons(word)}<p>This does not count as a miss.</p>
+      <div class="actions">${primary('nextPractice',last?'Continue':'Next field')}</div>`
+  }
   if(r){
     return head+`<h1 class="${r.ok?'good':'bad'}">${r.selfChecked?'Self-check':isSpeech(r.mode)?(r.ok?'Transcript matches':'Check the transcript'):r.ok?'Correct':'Try that again'}</h1>
       <div class="card center"><small>${outputs[r.mode]}</small><div class="big">${r.selfChecked?(r.ok?'Matched':'Needs practice'):escapeText(r.answer||'Skipped')}</div>
       ${isSpeech(r.mode)&&r.guesses?.length?`<p>${r.matchedChoices?.length?'Matching transcript · '+r.matchedChoices.map(i=>escapeText(r.guesses[i].text)).join(' / '):'The recognizer returned no exact match.'}</p>`:''}
+      ${r.close?'<p>Close spelling. Check each character against the model.</p>':''}
       ${r.mode==='ink'?pad(true):''}
       ${!r.ok||r.mode==='ink'?`<hr>${model(word)}`:''}
       ${r.mode==='ink'&&!r.selfChecked?'<p>Compare your strokes above. Only the typed kana was graded.</p>':''}</div>
@@ -1354,12 +1385,13 @@ function practice(){
     <input type="text" id="entry" lang="${en||mode==='roma'?'en':'ja'}" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="120" value="${escapeText(d.answer||'')}"></label>`
   return head+`<h1>${outputs[mode]}</h1><p>${t.cue==='blank'?'Recall the word you just practised without a hint.':cues[t.cue]}</p>
     <section class="card"><div class="center">${cue}</div>${cue?'<hr>':''}
+    ${strictInstruction(data.run,mode,d.i)}
     ${isSpeech(mode)?speechPanel(d):((mode==='ink'?pad(false):'')+input)}
     <p role="alert" id="error" class="bad"></p>
     <div class="actions">${primary('checkPractice',mode==='ink'?'Check typed kana':'Check answer')}
     ${mode==='ink'?button('compareInk','Compare without typing','secondary'):''}
     ${mode==='roma'||mode==='ink'?button('typeInstead','Use kana keyboard'):''}
-    ${button('forgotPractice','I forgot','secondary')}</div></section>`
+    ${button('forgotPractice',strictVocabulary(data.run)&&['en','kana','ink'].includes(mode)?'Skip':'I forgot','secondary')}</div></section>`
 }
 function model(word){
   return `<div lang="ja" class="jp">${escapeText(word[0])}</div><span class="big serif">${escapeText(word[1])}</span>${listenButtons(word)}`
@@ -1595,7 +1627,9 @@ function fail(error){
   app.prepend(banner)
 }
 function openStorage(){
-  const request=indexedDB.open('jla-study',1)
+  let request
+  try{request=indexedDB.open('jla-study',1)}
+  catch(error){fail(Error('Device storage is unavailable. '+error.message));return}
   request.onupgradeneeded=()=>{
     request.result.createObjectStore('state')
     request.result.createObjectStore('practice',{autoIncrement:true})
@@ -1628,6 +1662,7 @@ function openStorage(){
         lesson=data.run.words
       }
       ready=true
+      if(data.course?.session)data.course.session.active=0
       render(false)
     }
   }
@@ -1635,6 +1670,7 @@ function openStorage(){
 function save(){
   if(data.run)data.run.savedAt=Date.now()
   const expected=data.revision++
+  window.Research?.capture(data,log,pending)
   const snapshot=structuredClone(data)
   const batch=pending.splice(0)
   if(batch.length) {
@@ -1659,6 +1695,7 @@ function save(){
     tx.onabort=()=>reject(conflict?Error('Another tab saved a newer session.'):tx.error || Error('Storage unavailable.'))
   }))
   nextWrite.catch(err=>{if(ready)fail(err)})
+  if(window.Handoff)nextWrite.then(()=>Handoff.checkpoint({data,log,save,db})).catch(()=>{})
   return nextWrite
 }
 let lastAction=0
@@ -1684,6 +1721,10 @@ function consume(){
 function observe(i,kind,ms,extra={}){
   const s=data.run
   const word=lesson[i],key=wordKey(word)
+  if(strictVocabulary(s)&&extra.ok===null){
+    extra={...extra,checkedKind:kind}
+    kind='feedback'
+  }
   pending.push({at:Date.now(),key,word,kind,ms,session:s.id,method:s.methods[i],
                 repeated:s.repeated[i],position:i+1,size:lesson.length,startedAt:s.startedAt,
                 plays:(s.plays||[]).filter(p=>p.word===key),...extra})
@@ -1717,6 +1758,9 @@ function start(due,planned,trial=null){
     name:due?'Scheduled review':planned?'Plan · '+dayKey():data.lists[data.selected].name,
     elapsed:0,total:0,step:0,plan:due?[]:practicePlan(words.length,data.method),
     attempt:0,results:[],summary:[],missing:[],retries:[],effort:'',round:'',repairs:[]}
+  if(data.run.prefs?.strictLegacy===true && window.LegacyGrade.eligible(data.run.prefs,words,trial,data.sessions)){
+    data.run.strictLegacy=1
+  }
   if(due)startRound('review')
   else checkpoint()
 }
@@ -1746,6 +1790,16 @@ function checkRebuild(){
     return
   }
   const ms=consume()/s.queue.length
+  if(strictVocabulary(s)){
+    s.results=window.LegacyGrade.rebuild(lesson,s.queue,s.rows)
+    s.missing=s.results.filter(row=>row.ok===false).map(row=>row.id)
+    for(const row of s.results){
+      observe(row.id,'rebuild',ms,{ok:row.ok,verdict:row.verdict,verified:row.verified,close:row.close,
+        attempt:s.attempt+1,range:range(s.queue),moved:row.ok===true&&row.id!==row.target})
+    }
+    s.round='rebuild'
+    return showResult()
+  }
   s.results=grade(s.queue,s.rows,'rebuild')
   s.missing=s.queue.filter(i=>!s.results.some(row=>row.matched===i))
   const unmatched=[...s.missing]
@@ -1773,7 +1827,8 @@ function preparePrompt(){
   s.choices=[]
   if(s.round==='choice'){
     const i=s.queue[s.pos]
-    const others=shuffled(ids(lesson.length).filter(id=>id!==i)).slice(0,3)
+    const pool=shuffled(ids(lesson.length).filter(id=>id!==i))
+    const others=strictVocabulary(s)?window.LegacyGrade.distractors(lesson,i,pool):pool.slice(0,3)
     s.choices=shuffled([i,...others])
   }
   enter('prompt')
@@ -1784,14 +1839,16 @@ function submitAnswer(action){
   const [ja,en]=lesson[id]
   const meaning=s.round==='meaning'||s.round==='choice'
   const answer=action==='skip'?'':s.input
-  const ok=meaning?matchesMeaning(lesson[id],answer,lesson):acceptsKana(ja,answer)
   const retry=s.pos>=lesson.length
   const kind=retry?'retry':s.round
+  const mark=strictVocabulary(s)?window.LegacyGrade.check(lesson,id,kind,answer,s.choices):null
+  const ok=mark?mark.ok:meaning?matchesMeaning(lesson[id],answer,lesson):acceptsKana(ja,answer)
   const effort=action==='skip'?'Forgot':s.effort
   const ms=consume()
-  const confusedWith=!ok&&answer?lesson.find(w=>meaning?norm(w[1])===norm(answer):acceptsKana(w[0],answer))?.[1]:undefined
-  observe(id,kind,ms,{ok,effort,answer,confusedWith})
-  s.results.push({ok,id,answer,kind,effort})
+  const confusedWith=ok===false&&answer?lesson.find(w=>meaning?norm(w[1])===norm(answer):acceptsKana(w[0],answer))?.[1]:undefined
+  observe(id,kind,ms,{ok,...mark,effort,answer,confusedWith})
+  s.results.push({ok,...mark,id,answer,kind,effort})
+  if(ok===null)return advancePrompt()
   const adaptive=s.method==='Adaptive' && s.round==='spelling'
   if(!ok || (adaptive && effort==='Hard')){
     s.queued=adaptive && !retry && delayedRetry(s.queue,s.pos,id)
@@ -1808,7 +1865,10 @@ function roundTitle(s){
 }
 function showResult(){
   const s=data.run
-  s.summary.push({title:roundTitle(s),right:s.results.filter(row=>row.ok).length,n:s.results.length})
+  if(strictVocabulary(s)){
+    const {right,ungraded}=window.LegacyGrade.summary(s.results)
+    s.summary.push({title:roundTitle(s),right,n:s.results.length,ungraded})
+  }else s.summary.push({title:roundTitle(s),right:s.results.filter(row=>row.ok).length,n:s.results.length})
   enter('feedback')
 }
 function advanceResult(){
@@ -1931,7 +1991,7 @@ function today(){
   const upcoming=records.map(r=>r.due).filter(Boolean).sort((a,b)=>a-b)
   const review=due.length ? `<section class="note line"><div><strong>${due.length} ${due.length===1?'word':'words'} due</strong><p>Try recalling the kana before seeing the answers.</p></div>${primary('review','Review now')}</section>`:
     upcoming.length?`<div class="note">Next kana check · ${date(upcoming[0])}</div>`:''
-  return `${trialReminder()}${review}${scheduled?scheduleCard():''}<div class="hero"><section>${marker(scheduled?'Other practice':'Vocabulary practice')}
+  return `${window.Study?.entry()||''}${trialReminder()}${review}${scheduled?scheduleCard():''}<div class="hero"><section>${marker(scheduled?'Other practice':'Vocabulary practice')}
     <h1>${escapeText(selected.name)}</h1><p>Learn in small groups, rebuild each pair from memory and test your recall over time.</p>
     <div class="actions">${primary('start','Start lesson')}${button('listen-'+data.selected,'Listen','secondary')}<span>${data.count} words · ${data.method}</span></div>
     </section>${document.querySelector('#scene').innerHTML}</div>
@@ -1963,7 +2023,7 @@ function library(){
     <p>${l.words.length} words · ${l.words.filter(w=>records.some(r=>r.key===wordKey(w))).length} started</p></div>
     <div class="library-actions">${button('listen-'+i,'Listen','secondary')}${button('use-'+i,'Choose list','primary')}</div></div>`).join('')}
     <details><summary>Pronunciation and credits</summary>
-    <p>Native recordings by Tofugu and WaniKani · CC BY-SA 4.0. Original MP3s renamed for Android. Source at github.com/tofugu/japanese-vocabulary-pronunciation-audio. License at creativecommons.org/licenses/by-sa/4.0/.</p>
+    <p>Recordings by Tofugu and WaniKani · CC BY-SA 4.0. Original MP3s renamed for Android. Source at github.com/tofugu/japanese-vocabulary-pronunciation-audio. License at creativecommons.org/licenses/by-sa/4.0/.</p>
     <p>Device buttons use speech synthesis. Install Japanese and English voices in your device’s text-to-speech settings. This independent study aid uses kana for answers. Type ティーシャツ for Tシャツ and omit the leading wave mark on suffixes.</p></details>`
 }
 function editor(){
@@ -1989,8 +2049,9 @@ function rebuild(){
   const s=data.run
   return `${marker(`Rebuild · Check ${s.step+1} of ${s.plan.length}`)}<h1>Words ${range(s.queue)}</h1>
     <p>Enter both sides in any order. Submit the entire set to see feedback.</p>
+    ${strictInstruction(s,'rebuild')}
     <form class="card">${s.queue.map((id,i)=>`<div class="fields"><span>${id+1}</span>${field(i,0,'Japanese · kana',s.rows[i][0])}${field(i,1,'English',s.rows[i][1])}</div>`).join('')}
-    ${s.confirmBlank?'<p class="note" role="alert">Submit empty fields as missed or keep typing.</p>':''}
+    ${s.confirmBlank?'<p class="note" role="alert">'+(strictVocabulary(s)?'Leave blanks ungraded or keep typing.':'Submit empty fields as missed or keep typing.')+'</p>':''}
     <div class="actions">${primary('check',s.confirmBlank?'Submit with blanks':'Check answers')}</div></form>`
 }
 function promptView(){
@@ -2004,10 +2065,11 @@ function promptView(){
     <progress value="${s.pos}" max="${s.queue.length}" aria-label="Answers saved"></progress>
     <div class="card"><div class="center ${english?'jp':'serif big'}" lang="${english?'ja':'en'}">${escapeText(english?ja:en)}</div>
     ${listenButtons(lesson[s.queue[s.pos]],english?"ja":"en")}
+    ${strictInstruction(s,choice?'choice':english?'en':'kana',s.queue[s.pos])}
     <hr>${choice?options:field(0,english?1:0,english?'English':'Japanese · kana',s.input)}
     <fieldset><legend>How did that feel? · optional</legend>
     ${['Hard','Okay','Easy'].map(v=>`<label><input type="radio" name="effort" value="${v}" ${s.effort===v?'checked':''}> ${v}</label>`).join('')}</fieldset>
-    <div class="actions">${primary('commit','Submit')}${button('skip','I forgot','secondary')}</div>
+    <div class="actions">${primary('commit','Submit')}${button('skip',strictVocabulary(s)?'Skip':'I forgot','secondary')}</div>
     <p role="alert" id="error" class="bad"></p></div>`
 }
 function correction(){
@@ -2016,6 +2078,7 @@ function correction(){
   const [ja,en]=lesson[result.id]
   return `${marker('Correction')}<h1>${result.ok?'Correct with effort':'Take another look'}</h1>
     <div class="card study center"><div class="jp" lang="ja">${escapeText(ja)}</div><span class="big">${escapeText(en)}</span>${listenButtons(lesson[result.id])}</div>
+    ${result.close?'<p>Close spelling. Check each character against the model.</p>':''}
     <p>Your answer · ${escapeText(result.answer||'Skipped')}</p><p>${s.queued?'Try this one again after two other words.':'Practise this word before moving on.'}</p>
     <div class="actions">${primary('continue','Start correction')}</div>`
 }
@@ -2024,11 +2087,13 @@ function feedback(){
   const count=s.summary.at(-1)
   const paired=s.round==='rebuild'
   const moved=paired?s.results.filter(row=>row.ok&&row.id!==row.target).length:0
-  return `${marker(count.title)}<h1>${count.right} of ${count.n} correct</h1>
+  return `${marker(count.title)}<h1>${roundCount(count,true)}</h1>
     ${moved?`<p>${moved} in a different position. Full credit for each correct pair.</p>`:''}
     <div class="card">${s.results.map(r=>{
       const [ja,en]=lesson[r.id]
       const written=paired?[r.ja||'Blank',r.en||'Blank'].join(' · '):r.answer||'Skipped'
+      if(strictVocabulary(s)&&r.ok!==true)return `<div class="result"><p>${escapeText(written)}</p>
+        ${window.LegacyGrade.correction(r,lesson[r.id])}${listenButtons(lesson[r.id])}</div>`
       return `<div class="result"><strong class="${r.ok?'good':'bad'}">${r.ok?'✓ Correct':'× Missed'}${r.kind==='retry'?' · Retry':''}</strong>
       <div>${escapeText(written)}</div><p>${paired&&!r.ok?'Missing pair':'Model'} · <b lang="ja">${escapeText(ja)}</b> · ${escapeText(en)}</p>${listenButtons(lesson[r.id])}</div>`
     }).join('')}</div><div class="actions">${primary('advance',paired&&s.missing.length?'Practise misses':'Continue')}</div>`
@@ -2037,7 +2102,7 @@ function summary(){
   const session=data.sessions.at(-1)
   return `${marker(escapeText(session.name)+' · '+session.method)}<h1>${session.complete?'Session complete':'Session ended'}</h1>
     <p>${session.count} words assigned</p>${session.tracked?sessionTime(session):duration(session.ms)+' active'}
-    <div class="card">${session.summary.map(s=>`<div class="word"><span>${s.title}</span><strong>${ratio(s)}</strong></div>`).join('')||'No completed rounds.'}</div>
+    <div class="card">${session.summary.map(s=>`<div class="word"><span>${s.title}</span><strong>${roundCount(s)}</strong></div>`).join('')||'No completed rounds.'}</div>
     ${session.trial?`<p class="note">Week check opens ${date(trialTarget(session))}. Come back to Today to check all ${session.count} words.</p>`:''}
     <p>See first attempts, retries and your upcoming checks in Progress.</p><div class="actions">${primary('progress','See progress')}${button('today','Today')}</div>`
 }
@@ -2103,7 +2168,7 @@ function progress(){
       <p>Different lists, prior knowledge, incomplete lessons and practice outside the app can affect results. Use fresh lists of the same size to compare methods.</p></details>
     <h2>Sessions</h2>${data.sessions.slice().reverse().map(s=>`<details><summary>${escapeText(s.name)} · ${s.method} · ${duration(s.ms)}</summary>
       <p>${date(s.at)} · ${s.complete?'Completed':'Partial'} · ${s.count} assigned</p>${sessionTime(s)}
-      ${s.summary.map(x=>`<div class="word">${x.title}<strong>${ratio(x)}</strong></div>`).join('')}</details>`).join('')}`
+      ${s.summary.map(x=>`<div class="word">${x.title}<strong>${roundCount(x)}</strong></div>`).join('')}</details>`).join('')}`
 }
 function wordView(){
   const r=records[detailIndex]
@@ -2112,13 +2177,14 @@ function wordView(){
   const timed=scored.filter(e=>e.kind==='spelling' || e.kind==='review')
   const last=timed.at(-1)
   const details=r.events.map((event,i)=>{
-    const outcome=event.ok===undefined?'':event.ok?'Correct':'Missed'
+    const outcome=event.ok===null?(event.verdict==='skipped'?'Skipped':'Ungraded'):event.ok===undefined?'':event.ok?'Correct':'Missed'
+    const activity=event.ok===null&&drills.includes(event.checkedKind)?event.checkedKind:event.kind
     const info=[outcome,event.selfChecked?'Self-checked':'',outputs[event.mode],cues[event.cue],
       event.source==='trial'?'Extra trial field':'',event.source==='learner'?'Added by you':'',
       event.requested&&event.requested!==event.mode?'Switched from '+outputs[event.requested]:'',
       event.readInstead?'Written prompt requested':'',event.assisted?'Assisted':'',
       event.position?`Word ${event.position}/${event.size}`:'',event.effort,event.moved?'Different row':'',event.range?`Set ${event.range}`:''].filter(Boolean)
-    return `<div class="word"><span>${i+1}. ${tasks[event.kind]}<small>${date(event.at)} · ${event.method}</small>
+    return `<div class="word"><span>${i+1}. ${tasks[activity]}<small>${date(event.at)} · ${event.method}</small>
       ${event.confusedWith?`<small>Matched · ${escapeText(event.confusedWith)}</small>`:''}
       ${event.guesses?.length?`<small>Heard · ${event.guesses.map(g=>escapeText(g.text)+(g.score==null?'':' ('+Math.round(100*g.score)+'%)')).join(' / ')}</small>`:''}
       ${event.plays?.length?`<small>Audio requests · ${event.plays.map(p=>p.lang+' '+date(p.at)).join(', ')}</small>`:''}</span>
@@ -2154,11 +2220,12 @@ function render(focus=true){
   cancelSpeech()
   stopAudio()
   shownWords=[]
-  const pages={today,trialSetup,settings,practice,planner,library,listen:listenList,progress,word:wordView,new:editor,learn,rebuild,prompt:promptView,feedback,
+  const pages={course:()=>Study.view(),today,trialSetup,settings,practice,planner,library,listen:listenList,progress,word:wordView,new:editor,learn,rebuild,prompt:promptView,feedback,
                correction,summary,paused}
   const screenBody=pages[screen]()
   app.innerHTML=topBar()+`<main class="${data.run?'focus':''}">${screenBody}</main>
-    <footer><span>Saved on this device</span><span>Japanese Learning App · 0.4.0</span></footer>`
+    <footer><span>Saved on this device</span><span>Japanese Learning App · 0.5.0</span></footer>`
+  if(screen==='course')Study.bind()
   if(focus){
     const h=app.querySelector('h1')
     h.tabIndex=-1
@@ -2177,6 +2244,12 @@ function render(focus=true){
 }
 function handle(action){
   const s=data.run
+  if(action==='course'&&!s){
+    screen='course'
+    Study.resume()
+    render()
+    return false
+  }
   if(screen==='planner' && (['today','library','progress','planner','generate'].includes(action)||action.startsWith('date-')) &&
      hasDraftChanges()&&!confirm('Discard the unsaved changes to this day?'))return false
   if(['today','progress','library','new','settings','trialSetup'].includes(action))screen=action
@@ -2365,6 +2438,7 @@ app.addEventListener('click',async e=>{
   }
   const b=e.target.closest('[data-act]')
   if(!b || !ready || busy || e.detail>1)return
+  if(screen==='course'&&b.dataset.act!=='course')Study.pause()
   charge()
   if(!handle(b.dataset.act))return
   busy=true
@@ -2378,6 +2452,7 @@ app.addEventListener('click',async e=>{
   }finally{busy=false}
 })
 function cover(){
+  if(screen==='course'&&ready&&!busy)window.Study?.pause()
   if(!ready || busy || !data.run || screen==='paused')return
   pauseRun('Hidden')
   save()
@@ -2385,6 +2460,7 @@ function cover(){
 }
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){stopAudio();cover()}
+  else if(ready&&screen==='course')Study.resume()
   else if(ready && !busy && screen==='today')render(false)
 })
 window.addEventListener('pagehide',()=>{stopAudio();cover()})
@@ -2393,10 +2469,33 @@ const ticker=setInterval(()=>{
   if(data.run && screen!=='paused'){
     charge(false)
     save()
-  }else if(screen==='today' && !app.contains(document.activeElement))render(false)
+  }else if(screen==='today' && !document.querySelector('dialog[open]') && !app.contains(document.activeElement))render(false)
 },15000)
 app.textContent='Opening your study history…'
-openStorage()
 </script>
+<script src="grading.js"></script>
+<script src="course.js"></script>
+<script src="kana.js"></script>
+<script src="recovery.js"></script>
+<script src="import-outcomes.js"></script>
+<script src="imports.js"></script>
+<script src="voice.js"></script>
+<script src="budget.js"></script>
+<script src="research.js"></script>
+<script src="abilities.js"></script>
+<script src="listening.js"></script>
+<script src="course-fixes.js"></script>
+<script src="course-audio.js"></script>
+<script src="guidance.js"></script>
+<script src="handoff.js"></script>
+<script src="vocab-study.js"></script>
+<script src="placement.js"></script>
+<script src="practical.js"></script>
+<script src="legacy-grade.js"></script>
+<script src="field-review.js"></script>
+<script src="answer-repairs.js"></script>
+<script src="study.js"></script>
+<script src="install.js"></script>
+<script>openStorage()</script>
 </html>
 

@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import test from 'node:test'
+import vm from 'node:vm'
+
+const window = {}
+vm.runInNewContext(readFileSync(new URL('./grading.js', import.meta.url), 'utf8'), {window})
+const {check, review} = window.StrictGrade
+const meaning = {skill:'en', answers:['tea', 'green tea'], complete:true}
+const spelling = {skill:'kana', answers:['おちゃ'], complete:true}
+
+test('matches whole listed variants and normalizes keyboard differences', () => {
+  assert.equal(check(meaning, '  ＧＲＥＥＮ　 tea ').verdict, 'correct')
+  assert.equal(check({...meaning, answers:["one's"]}, 'ONE’S').verdict, 'correct')
+  assert.equal(check({...spelling, answers:['パン']}, 'ﾊﾟﾝ').verdict, 'correct')
+  assert.equal(check({...spelling, answers:['が']}, 'か\u3099').verdict, 'correct')
+  for (const input of ['tea, green tea', 'teapot', 'green', 'tea!', 't e a']) {
+    assert.equal(check(meaning, input).verdict, 'incorrect')
+  }
+  assert.equal(check({...meaning, skill:'sayEn'}, 'Tea!').verdict, 'correct')
+  assert.equal(check({...spelling, skill:'sayJa'}, 'お ちゃ。').verdict, 'correct')
+  assert.equal(check({...spelling, skill:'speaking'}, 'お ちゃ。').verdict, 'correct')
+  assert.equal(check({...meaning, skill:'speaking'}, 'green tea!').verdict, 'correct')
+})
+
+test('respects the requested script, long vowels and explicit alternatives', () => {
+  const coffee = {...spelling, answers:['コーヒー', 'こーひー'], script:'katakana'}
+  assert.equal(check(coffee, 'こーひー').verdict, 'incorrect')
+  assert.equal(check(coffee, 'ｺｰﾋｰ').verdict, 'correct')
+  assert.equal(check(coffee, 'コヒー').verdict, 'incorrect')
+  assert.equal(check({...coffee, script:'hiragana'}, 'こーひー').verdict, 'correct')
+  assert.equal(check(spelling, 'オチャ').verdict, 'incorrect')
+  assert.equal(check({...spelling, script:'kana', complete:false}, 'ocha').verdict, 'incorrect')
+  assert.equal(check({...spelling, answers:['Tシャツ', 'ティーシャツ']}, 'ティーシャツ').verdict, 'correct')
+})
+
+test('one-edit mistakes give a hint without credit', () => {
+  for (const input of ['おちや', 'おちゃあ', 'おち', 'ちおゃ']) {
+    const result = check(spelling, input)
+    assert.equal(result.verdict, 'incorrect')
+    assert.equal(result.close, true)
+    assert.ok(result.reason)
+  }
+  assert.ok(check({...spelling, answers:['かっこ']}, 'がっこ').close)
+  assert.ok(check({...meaning, answers:['水𠮷茶']}, '水茶').close)
+  assert.equal(check(meaning, 'water').close, false)
+  assert.equal(check(meaning, 'tea').close, false)
+})
+
+test('distinguishes missing evidence from skipping and known variants', () => {
+  const partial = {...meaning, complete:false}
+  assert.equal(check(partial, 'tea').verdict, 'correct')
+  assert.equal(check(partial, 'teas').verdict, 'unverified')
+  assert.equal(check({...meaning, answers:[]}, 'tea').verdict, 'unverified')
+  assert.equal(check(null, 'tea').verdict, 'unverified')
+  assert.equal(check(meaning, '　 ').verdict, 'skipped')
+})
+
+function loadKana() {
+  const browser = vm.createContext({window:{}})
+  for (const file of ['kana.js','grading.js','course-fixes.js']) {
+    vm.runInContext(readFileSync(new URL(file, import.meta.url), 'utf8'), browser)
+  }
+  const {Kana, CourseFixes, StrictGrade} = browser.window
+  CourseFixes([], Kana)
+  return {Kana, check:StrictGrade.check}
+}
+
+test('keyboard readings accept exact aliases and schedule an objective miss', () => {
+  const {Kana, check} = loadKana()
+  for (const chart of Kana.charts) {
+    const display = chart.id === 'kata' ? Kana.katakana : value => value
+    const readings = chart.units.flatMap(unit => unit.questions).filter(q => q.audio)
+    const question = form => readings.find(q => q.audio === display(form))
+    for (const input of ['shi','si',' ＳＩ ']) {
+      assert.equal(check(question('し'), input).verdict, 'correct')
+    }
+    for (const input of ['i','s i','sii','shi!','し','shi/si']) {
+      assert.equal(check(question('し'), input).verdict, 'incorrect', input)
+    }
+    const miss = check(question('あ'), 'i')
+    assert.equal(miss.verdict, 'incorrect')
+    assert.equal(review([], {...miss, at:0, skill:'kana reading'}).due, day)
+    assert.equal(check(question('し'), ' ').verdict, 'skipped')
+    const saved = {skill:'kana reading', answers:['shi'], complete:false}
+    assert.equal(check(saved, 'si').verdict, 'correct')
+    assert.equal(check(saved, 'i').verdict, 'incorrect')
+    assert.equal(check({...saved, skill:'reading'}, 'si').verdict, 'unverified')
+  }
+})
+
+test('every listed keyboard input converts to its own sign in both charts', () => {
+  const {Kana, check} = loadKana()
+  const html = readFileSync(new URL('index.html', import.meta.url), 'utf8')
+  const norm = html.match(/^const norm=[^\r\n]+/m)[0]
+  const converter = html.match(/const romaTable\s*=[\s\S]+?function fromRomaji\([\s\S]+?\n\}/)[0]
+  const convert = vm.runInNewContext(norm+'\n'+converter+'\nfromRomaji')
+  for (const chart of Kana.charts) {
+    const display = chart.id === 'kata' ? Kana.katakana : value => value
+    for (const q of chart.units.flatMap(unit => unit.questions).filter(q => q.audio)) {
+      assert.equal(q.complete, true)
+      for (const keys of q.answers) {
+        assert.equal(display(convert(keys)), q.audio, keys)
+        assert.equal(check(q, keys).verdict, 'correct')
+      }
+    }
+  }
+})
+
+test('voicing and script distinguish keyboard readings from kana production', () => {
+  const {Kana, check} = loadKana()
+  for (const chart of Kana.charts) {
+    const questions = chart.units.flatMap(unit => unit.questions)
+    for (const [hira, keys, wrong] of [['じ','ji','di'],['ぢ','di','ji'],['ず','zu','du'],['づ','du','zu']]) {
+      const kata = Kana.katakana(hira)
+      const form = chart.id === 'kata' ? kata : hira
+      const read = questions.find(q => q.audio === form)
+      const spell = questions.find(q => q.skill === 'kana spelling' && q.answers[0] === form)
+      assert.equal(check(read, keys).verdict, 'correct')
+      assert.equal(check(read, wrong).verdict, 'incorrect')
+      assert.equal(check(spell, form.normalize('NFD')).verdict, 'correct')
+      for (const input of [keys, form === hira ? kata : hira, form.normalize('NFD')[0]]) {
+        assert.equal(check(spell, input).verdict, 'incorrect', spell.prompt)
+      }
+    }
+  }
+})
+
+const day = 86400000
+const first = {at:0, skill:'kana', verdict:'correct'}
+const next = {...first, at:day}
+test('review grows only after delayed success and isolates skills', () => {
+  assert.equal(review([], first).due, day)
+  const history = Object.freeze([{...first, skill:'en', interval:30}, first])
+  const result = review(history, next)
+  assert.equal(result.interval, 2)
+  assert.equal(result.due, 3 * day)
+  assert.ok(result.rationale)
+  assert.equal(review([first], {...next, startedAt:day - 1}).interval, 1)
+  assert.equal(review([next, first], {...next, at:3 * day}).interval, 4)
+  assert.equal(review([{at:0, ok:true, interval:6}], {...next, at:6 * day}).interval, 12)
+})
+
+test('settings bound intervals, adjust growth and distinguish effort and speed', () => {
+  const settings = {minDays:2, maxDays:8, growth:3, slowMs:9000}
+  const due = {...next, at:2 * day}
+  const schedule = changes => review([first], {...due, ...changes}, settings)
+  assert.equal(schedule({}).interval, 6)
+  assert.equal(schedule({effort:'Easy'}).interval, 8)
+  for (const changes of [{effort:'Hard'}, {ms:9001}, {assisted:true},
+    {verdict:'skipped'}, {verdict:'incorrect', close:true}]) {
+    assert.equal(schedule(changes).interval, 2)
+  }
+})
+
+test('unverified and self-checked answers preserve the existing due date', () => {
+  assert.equal(review([], {...first, verdict:'unverified'}).due, null)
+  assert.equal(review([first], {...next, verdict:'unverified'}).due, day)
+  assert.equal(review([first], {...next, selfChecked:true}).due, day)
+  const saved = {...first, interval:12}
+  assert.equal(review([saved], {...next, verdict:'unverified'}, {maxDays:5}).due, 12 * day)
+})
