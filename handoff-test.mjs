@@ -10,7 +10,7 @@ const source = readFileSync(new URL('./handoff.js', import.meta.url), 'utf8')
 const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8')
 const window = {crypto: webcrypto}
 vm.runInNewContext(source.replace('Object.freeze({open, checkpoint})',
-  '({checkpoint, select, compare, merge, importKey, encode, random, seal, unseal, validate, publish, removeOwnCopies})'),
+  '({checkpoint, select, compare, resolve, merge, importKey, encode, random, seal, unseal, validate, publish, removeOwnCopies})'),
   {window, TextEncoder, TextDecoder, atob, btoa, structuredClone})
 const {checkpoint, select, compare, merge, importKey, encode, random, seal, unseal, validate, publish} = window.Handoff
 const json = value => JSON.parse(JSON.stringify(value))
@@ -48,11 +48,79 @@ test('real AES-GCM round trip, fresh IV, wrong key, corruption, truncation and b
 })
 
 test('inbound schema rejects unsupported categories, extra fields and unsafe UI values', () => {
-  for (const bad of [{research:{}}, JSON.parse('{"__proto__":[]}'), {completed:['<script>']},
+  for (const bad of [{research:{}}, {settings:{capture:true}}, {handoffProfile:'peer'},
+    JSON.parse('{"__proto__":[]}'), {completed:['<script>']},
     {attempts:[event]}, {attempts:[{...rows.attempts[0], verified:false}]},
     {practice:[{...rows.practice[0], kind:'constructor'}]}, {practice:[{...rows.practice[0], answer:'extra'}]},
     {practice:[{...rows.practice[0], word:[...word,'extra']}]}, {practice:[{...rows.practice[0], ms:-1}]}])
     assert.throws(() => validate(bad), /Invalid/)
+})
+
+// Exercise the actual study controller and grader, including the event metadata
+// they add. Only the question bank and surrounding shell are synthetic.
+async function grade(questions, transcript = false) {
+  const data = {}
+  const context = vm.createContext({
+    data, ready:true, busy:false, screen:'course', day:86400000,
+    Course:[{id:'sample',title:'Synthetic',units:[{title:'Sounds',questions}]}],
+    Kana:{charts:[]}, escapeText:String, marker:String, option:() => '', shuffled:values => values.slice(),
+    app:{addEventListener() {}}, document:{getElementById:() => null}, save:async () => {}, render:() => {}
+  })
+  context.window = context
+  for (const script of ['grading.js','study.js']) {
+    const js = readFileSync(new URL(script, import.meta.url),'utf8')
+    vm.runInContext(js.replace('window.Study={','window.Study={route,'),context)
+  }
+  context.Study.resume()
+  const click = context.Study.route
+  await click('unit/0/0')
+  await click('start')
+  if (transcript) await click('showText')
+  const session = data.course.session
+  const options = session.alternatives || session.queue[0].choices
+  await click('answer/'+options.indexOf(session.queue[0].answers[0]))
+  return data.course.events[0]
+}
+
+test('transcript reading, kana recognition and test-out results retain distinct evidence after encrypted replay', async () => {
+  const listening = {skill:'listening',prompt:'Choose the animal you hear.',audio:'ねこ',
+    answers:['cat'],choices:['cat','dog'],complete:true,feedback:'Private feedback.'}
+  const spell = (sound,kana) => ({skill:'kana spelling',prompt:'Spell '+sound,
+    answers:[kana],complete:true,feedback:'Private feedback.',forceChoice:true})
+  const reading = await grade([listening],true)
+  const recognition = await grade([spell('a','あ'),spell('i','い')])
+  const check = await grade([{skill:'grammar',formId:'v1/sample/0/0',prompt:'Private check.',
+    answers:['に'],choices:['に','は'],complete:true,feedback:'Private feedback.'}])
+  assert.equal(check.freshForm,true)
+  const legacy = {...event,key:'hira/0/1/alternate',assisted:true,choice:true}
+  const outbound = select({course:{events:[reading,recognition,check,legacy]}},[],['attempts'])
+  assert.doesNotMatch(JSON.stringify(outbound),/input|prompt|reference|Private|freshForm|source|audio|feedback|ねこ/)
+  const packet = await unseal(await seal(outbound,key),key)
+  const target = structuredClone(fixture)
+  merge(target,[],compare(select(target,[],all),[packet,packet]).receive)
+  const events = target.course.events
+  const read = events.find(e => e.key === 'sample/0/0/reading')
+  assert.equal(read.skill,'reading')
+  assert.equal(read.assisted,true)
+  assert.equal(read.transfer,false)
+  const choice = events.find(e => e.key === 'sample/0/0/recognition')
+  assert.equal(choice.skill,'recognition')
+  assert.equal(choice.choice,true)
+  assert.equal(events.some(e => ['listening','kana spelling'].includes(e.skill)),false)
+  assert.equal(events.filter(e => e.formId === check.formId).length,1)
+  assert.equal(events.find(e => e.key === legacy.key).assisted,true)
+  const replay = compare(select(target,[],all),[packet])
+  assert.equal(replay.receive.attempts.length + replay.conflicts,0)
+  for (const suffix of ['/', '/read', '/Recognition', '/reading/recognition', '/alternate/reading',
+    '/recognition/', '/reading ', '/reading\n', '/other']) {
+    const malformed = {...read,key:'sample/0/0'+suffix}
+    assert.throws(() => select({course:{events:[malformed]}},[],['attempts']), /Invalid/)
+    assert.throws(() => validate({attempts:[{...packet.attempts[0],key:malformed.key}]}), /Invalid/)
+  }
+  const [text,recognize,form] = packet.attempts
+  for (const row of [{...text,skill:'listening'}, {...text,assisted:false}, {...text,transfer:true},
+    {...recognize,choice:false}, {...recognize,skill:'kana spelling'}, {...form,formId:'v1/sample/0/1'},
+    {...form,formId:'private'}, {...form,freshForm:true}]) assert.throws(() => validate({attempts:[row]}), /Invalid/)
 })
 
 test('independent branches converge, retained timestamps and duplicate contacts survive replay', () => {
@@ -63,7 +131,7 @@ test('independent branches converge, retained timestamps and duplicate contacts 
   assert.deepEqual(json(send), json(rows))
   const local = structuredClone(fixture)
   const log = merge(local, [contact], receive)
-  assert.deepEqual(log.map(e=>e.at), [at-1,at-1,at])
+  assert.deepEqual(Array.from(log,e=>e.at), [at-1,at-1,at])
   assert.equal(log[2].answer, 'local only')
   assert.deepEqual(local.course.completed, ['hira/0','kata/0'])
   assert.deepEqual(local.course.settings, fixture.course.settings)
@@ -86,6 +154,69 @@ test('conflicting variants are kept, never picked by clock or file order, additi
   assert.deepEqual(json(third), json(compare(empty, [send,rival])))
   assert.equal(third.conflicts, 2)
   assert.equal(third.receive.practice.length + third.receive.attempts.length, 0)
+})
+
+test('choose each variant independently, preserve complete groups, replay, then restore local details', () => {
+  const local = structuredClone(fixture)
+  const history = new Map()
+  const source = {local,history}
+  const log = [contact, {...contact,answer:'second'}]
+  const incoming = json(rows)
+  incoming.attempts[0].verdict = 'incorrect'
+  incoming.practice[0].ok = false
+  const packet = validate(incoming)
+  const {choices,receive} = compare(select(local,log,all), [packet,packet], source)
+  assert.equal(choices.length, 2)
+  const decisions = choices.map(group => ({...group,choice:group.k === 'practice' ? group.variants[0] : null}))
+  const next = window.Handoff.resolve(local, log, history, decisions, receive)
+  assert.deepEqual(local.course.events, [event])
+  assert.deepEqual(local.course.settings, fixture.course.settings)
+  assert.equal(next.length,1)
+  assert.equal(next[0].ok,false)
+  const active = select(local,next,all)
+  const replay = compare(active, [packet,select(fixture,log,all),packet], source)
+  assert.equal(replay.conflicts,0)
+  assert.deepEqual(json(replay.receive),{completed:[],attempts:[],practice:[]})
+  assert.doesNotMatch(JSON.stringify(active), /second|local only|consent|settings/)
+  const contactGroup = choices[1]
+  const saved = history.get(contactGroup.id).others[0]
+  const restored = window.Handoff.resolve(local,next,history,
+    [{...contactGroup,current:active.practice,variants:[saved],choice:saved,saved:true}],receive)
+  assert.deepEqual(json(restored),log)
+  assert.equal(compare(select(local,restored,all), [packet], source).conflicts,0)
+  const course = choices[0]
+  const switchToSaved = current => {
+    const stored = history.get(course.id).others[0]
+    window.Handoff.resolve(local,restored,history,
+      [{...course,current,variants:[stored],choice:stored,saved:true}],receive)
+  }
+  switchToSaved(active.attempts)
+  assert.equal(local.course.events[0].verdict,'incorrect')
+  switchToSaved(select(local,restored,all).attempts)
+  assert.deepEqual(json(local.course.events), [event])
+  assert.deepEqual(local.research,fixture.research)
+})
+
+test('third device can select an entire branch, trial word additions and replacements are skipped', () => {
+  const local = structuredClone(fixture)
+  const source = {local,history:new Map()}
+  const rival = json(rows)
+  rival.practice[0].ok = false
+  const packet = validate(rival)
+  const {choices,receive} = compare({practice:[]},[rows,packet],source)
+  const choice = choices[0].variants.find(v => v[0].ok === false)
+  const resolved = window.Handoff.resolve(local,[],source.history,[{...choices[0],choice}],receive)
+  const next = merge(local,resolved,receive)
+  assert.equal(next[0].ok,false)
+  assert.equal(compare(select(local,next,['practice']),[packet,rows],source).conflicts,0)
+  local.sessions = [{trial:{items:[{key:contact.key}]}}]
+  const trial = compare(rows,[rival,{practice:[{...rows.practice[0],at:at+500}]}],source)
+  assert.equal(trial.protectedCount,2)
+  assert.equal(trial.choices.length+trial.receive.practice.length,0)
+  const older = {...contact,at:at-200}
+  const added = {...rows.practice[0],word:['犬','dog'],at:at-100}
+  const preserved = merge(local,[contact,older],{completed:[],attempts:[],practice:[added]})
+  assert.deepEqual(json(preserved.filter(e => e.key === contact.key)),[contact,older])
 })
 
 test('refuses to open a writer for an existing filename', async () => {
@@ -216,6 +347,40 @@ test('offline Chrome: manual Android fallback, transaction races, real directory
     await panel.locator('#hf-setup textarea').fill(exported)
     await click('paste')
     await text(/Nothing to add/)
+    const rival = json(rows)
+    rival.attempts[0].verdict = 'incorrect'
+    rival.practice[0].ok = false
+    const variant = await seal(rival,key)
+    const menus = panel.locator('#hf-choices select')
+    await upload(variant)
+    assert.equal(await menus.count(),2)
+    await click('add')
+    await text(/No changes selected/)
+    assert.deepEqual(await stored(),after)
+    await menus.nth(0).selectOption('here')
+    await menus.nth(1).selectOption('0')
+    await click('add')
+    await text(/Choices saved here/)
+    const chosen = await stored()
+    assert.equal(chosen.local.course.events[0].verdict,'correct')
+    assert.equal(chosen.log[0].ok,false)
+    assert.equal(chosen.backup,'sentinel')
+    assert.equal(await page.evaluate(() => historyIndex.lookup(log[0].key).events[0].ok),false)
+    await upload(file)
+    await text(/Nothing to add/)
+    await upload(variant)
+    await text(/Nothing to add/)
+    assert.deepEqual(await stored(),chosen)
+    await click('history')
+    // The launcher also mentions saved alternatives. Wait for the actual
+    // review heading after the read-only IndexedDB lookup completes.
+    await panel.getByRole('heading',{name:'Saved alternatives',exact:true}).waitFor()
+    assert.equal(await menus.count(),2)
+    await menus.nth(1).selectOption('0')
+    await click('add')
+    await text(/Choices saved here/)
+    assert.deepEqual((await stored()).log, after.log)
+    assert.equal(await page.evaluate(() => historyIndex.lookup(log[0].key).events[0].ok),true)
     await close()
     // Only substitute the native picker. The handle, files, permissions, crypto
     // and transactions are Chromium's real origin-private filesystem and IndexedDB.
@@ -245,7 +410,7 @@ test('offline Chrome: manual Android fallback, transaction races, real directory
     const decoded = await Promise.all(copies.map(copy=>unseal(copy,key)))
     assert(decoded.some(copy=>copy.completed.includes('kata/2')))
     const incoming = await seal({completed:['kata/3'],
-      attempts:[{...rows.attempts[0], verdict:'incorrect'}],
+      attempts:[{...rows.attempts[0], verdict:'incorrect', ms:999}],
       practice:[{...rows.practice[0], at:at-1000}]},key)
     await page.evaluate(async payload => {
       const file = await folder.getFileHandle('jla-progress-peer.jla',{create:true})
@@ -263,6 +428,17 @@ test('offline Chrome: manual Android fallback, transaction races, real directory
     await open()
     await click('check')
     await text(/0 added here.*1 conflict/)
+    await click('folder')
+    await text('Review additions')
+    assert.equal(await menus.count(),1)
+    await menus.first().selectOption('here')
+    await click('add')
+    await text(/Choices saved here/)
+    await click('check')
+    await text(/Folder checked. 0 added here\.$/)
+    const decided = await stored()
+    assert.deepEqual(decided.local.course.events,merged.local.course.events)
+    assert.deepEqual(decided.log,merged.log)
     assert.equal((await files()).length, 3)
     let warning
     page.once('dialog', async dialog => {
@@ -289,20 +465,20 @@ test('offline Chrome: manual Android fallback, transaction races, real directory
     assert.equal(await panel.locator('#hf-receive').isChecked(),false)
     await click('start')
     await text(/Automatic additions off.*1 available/)
-    assert.deepEqual(await stored(), merged)
+    assert.deepEqual(await stored(), decided)
     assert.equal((await files()).length,2)
     page.once('dialog', dialog => dialog.accept())
     await click('stop')
     await text(/Automatic transfer stopped.*1 of 1 files removed/)
     assert.deepEqual(await files(),[older])
-    assert.deepEqual(await stored(), merged)
+    assert.deepEqual(await stored(), decided)
     await close()
     await setup()
     await upload(await seal({completed:['kata/4']},key))
     await page.evaluate(() => data.course.completed.push('unsaved/1'))
     await click('add')
     await text(/Study data changed/)
-    assert.deepEqual(await stored(),merged)
+    assert.deepEqual(await stored(),decided)
     assert(await page.evaluate(() => data.course.completed.includes('unsaved/1')))
     await close()
     assert.equal((await stored()).backup,'sentinel')

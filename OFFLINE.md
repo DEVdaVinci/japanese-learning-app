@@ -8,9 +8,19 @@ Choose a device keyboard, built-in keyboard, rōmaji conversion or recognition i
 
 In **Session**, starting an activity reserves its planned minutes immediately. If you stop early, adjust **Reserved today** under **Limits, priority & reserved time**. Reservations reset at local midnight. **Pin daily** keeps a recurring choice. Switching from manual planning back to guided planning clears unpinned edits for today.
 
-## Offline study
+## Offline study in 0.5.1
 
-On the web, use a trusted HTTPS site or localhost. In the course, open **Tools → Offline downloads** while connected. Choose **Lessons and recordings** for vocabulary recordings and synthetic lesson examples, then **Save pack** and **Check cache**. **Lessons only** removes downloaded course audio. Your own voice takes are stored separately. Use **Check for updates**, save the pack and choose **Restart app** when prompted.
+On the web, open the app over HTTPS or localhost while connected. In the course, choose **Tools → Offline downloads**. If your browser offers **Install app**, use it here or choose **Add to Home Screen** in the browser menu. To prepare for offline study, choose a pack.
+
+| Pack | What you can use offline |
+| --- | --- |
+| **Lessons only** | All lesson material. Downloaded course audio is removed when you save. |
+| **Lessons and recordings** | All lessons, bundled vocabulary recordings and synthetic Japanese examples. |
+| **All lessons with selected audio** | All lessons plus recordings for the sections you check. Each section shows its clip count. |
+
+Choose **Save pack**, then **Check cache**. Check **Course version**, **Saved size** and the audio counts. Saving replaces the previous pack and removes unselected recordings. The app stores your own voice takes separately. To update, choose **Check for updates**, save the pack and choose **Restart app** when you finish your session.
+
+With selected audio, **Automatically add my next lesson’s audio** keeps earlier downloads and adds the next lesson as you study online. It pauses when offline, low on space or when the browser reports a cellular, slow or data-saving connection. Mobile data may be used if the browser cannot identify the connection. Free up space or reconnect, then reopen the course to retry.
 
 The Android app must be signed before installation. It includes the lessons and recordings. Course updates arrive through app updates. Synthetic pronunciation is unverified. Device speech depends on installed voices. Test an example while disconnected before relying on offline audio.
 
@@ -30,19 +40,31 @@ Vocabulary **Speak** uses speech recognition. The browser may send audio to its 
 
 | Goal | Open in Tools | What happens |
 | --- | --- | --- |
-| Add selected progress to another device | **Device continuity** | Encrypted handoff adds records and skips conflicts. |
+| Add selected progress to another device | **Device continuity** | Encrypted handoff adds new records. You choose which conflicting results count here. |
 | Recover a full study profile | **Back up or transfer** | Unencrypted JSON replaces the destination profile after confirmation. |
 
 ### Encrypted progress handoff
 
-1. Under **Choose what travels**, select **Completed sections**, **Course results** or **Word practice** on both devices. Word practice includes studied words and meanings, even from personal material. Lists, submitted answers, transcripts, paused lessons, research consent and backups stay behind.
+1. Under **Choose what travels**, select the same categories on both devices. Choose **Completed sections** for section IDs and **Course results** for question and check IDs, skills, grades, timing, review dates and whether you used help or chose from options. **Word practice** includes studied words and meanings, even from personal material, with results and timing. Settings, lists, prompts, submitted answers, feedback, transcripts, paused lessons, research consent and backups stay here.
 2. Choose **Create key** on the first device. Keep the key separately from the files and enter the same **Pairing key** on the other device. Anyone with it can read and add progress. A lost key cannot be recovered. Closing the panel clears the key unless a folder connection is active.
 3. Choose **Prepare encrypted file → Download file**. Move the file privately, then use **Review a file** on the other device. On Android or when downloads are unavailable, choose **Select text**, use the system **Copy** command and transfer the complete encrypted text. On the receiving device, expand **Use encrypted text instead**, paste into **Encrypted text** and choose **Review text**.
-4. Check **Review additions** before choosing **Add progress**. Conflicts stay separate. Older copies can bring back previously deleted records. Limits are 16 MiB per file and 64 MiB per folder.
+4. In **Review additions**, check the counts and choose **Add progress**. If results disagree, follow the conflict steps below. Reopening the same file skips exact matches. Older copies can bring back previously deleted records. Word practice for words assigned to a local experiment is skipped to protect the comparison. Limits are 16 MiB per file and 64 MiB per folder.
 
-**Automatic folder** appears in supported browsers. Use **Choose folder & start** with a dedicated folder you already sync. The app writes after saves and checks every 45 seconds while the tab is visible. Your sync tool handles delivery. File sizes and times remain visible. Automatic receipt requires permission on each connection. Leave it off to review incoming files manually.
+### Sharing through a folder
+
+In supported browsers, open **Automatic folder** and use **Choose folder & start** with a dedicated folder you already sync. Grant access on each device. Leave **Automatically add progress from this folder for this connection** off for manual review. Turn it on each time you want to accept new records automatically. Conflicts always wait for a choice.
+
+Close the panel and keep the tab open. The app writes after saves and checks every 45 seconds while the tab is visible. Your sync tool handles delivery. File sizes and times remain visible. Open **Device continuity → Check now** to check for changes or **Review folder** to preview incoming records and resolve conflicts. Reloading or closing the tab stops sharing and leaves the files in place.
 
 **Stop sharing** lets you keep files or request removal of unchanged files written during that connection. Deletions may propagate through your sync tool. Older files, backups and other devices may still hold copies. Local study history stays intact.
+
+### Choosing between conflicting results
+
+1. In **Review additions**, expand **This device** and each **Incoming** version. Compare the results, timing and assistance details. Repeated attempts with the same ID and time stay together.
+2. Under **Use for progress**, choose a version for each conflict or leave **Decide later** to skip that group. Choose **Apply choices and additions** to save your decisions and add the other new records. **Dismiss** cancels the review.
+3. To switch back, open **Device continuity**, select the relevant categories and choose **Review saved alternatives**. Choose a **Saved** version and apply it. Alternatives stay in this profile’s local storage, outside exported files and backups. Only the active version counts and can travel to other devices. Keep your original files if you may need the alternatives elsewhere.
+
+**Read instead** travels as assisted reading. Selecting kana from choices travels as recognition. These results remain separate from listening and spelling checks. A transferred check ID records that you have already seen that form.
 
 ### Full profile backup and restore
 
@@ -50,6 +72,13 @@ Vocabulary **Speak** uses speech recognition. The browser may send audio to its 
 2. Under **Restore a profile**, choose **Preview a backup file** for a trusted file up to 32 MiB. On Android or if downloading fails, use **Select all text** on the exporting device, then the system **Copy** command. Move the full text privately. On the destination, expand **Paste backup text instead**, paste into **Backup JSON** and choose **Preview pasted backup**.
 3. In **Compare profiles**, check the counts, dates and paused work. **Discard preview** cancels the restore. Closing the panel keeps the preview for later. To proceed, select **Replace my current profile with this backup → Restore and reload**. Changes made since that backup can be lost. Research logging stays off unless both profiles opted in.
 4. To recover from a mistaken restore, use **Preview before last restore**. Only one previous profile is kept. A later restore replaces that safety copy.
+
+### If the profile cannot open
+
+1. On **Profile recovery**, saving is paused. Choose **Open recovery** if the panel has closed. On the web, you can also append `#recover` to the usual app address in the same browser profile and reload. **Retry startup** returns to normal loading.
+2. Choose **Export original data → Download JSON** and keep the plain-text copy private. If downloading is unavailable, use **Select all text** and copy the entire text into a private file. This raw archive is for repair. Restore accepts verified profile backups only.
+3. Choose **Back** and preview a trusted backup file, pasted backup or **Preview device backup** if available. Check **Compare profiles**, confirm replacement and choose **Restore and reload**. Closing a startup recovery preview discards it.
+4. If the existing profile is too damaged for rollback, startup recovery keeps one raw copy on the device. After reopening the course, use **Tools → Back up or transfer → Export data from before startup recovery** to save it privately. A later damaged-profile recovery can replace that copy.
 
 ## Feedback and experiments
 

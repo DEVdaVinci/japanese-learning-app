@@ -1,5 +1,6 @@
-// Run node imports-test.mjs. Set CHROME and PLAYWRIGHT_CORE for the optional dialog test.
+// Run node imports-test.mjs. The optional browser test uses CHROME, PLAYWRIGHT_CORE and Python 3.
 import assert from 'node:assert/strict'
+import {execFileSync} from 'node:child_process'
 import {readFileSync} from 'node:fs'
 import vm from 'node:vm'
 import {createRequire} from 'node:module'
@@ -17,6 +18,9 @@ equal(parse('日本語\t意味\tReading\n学校\tschool\tがっこう'), [['学�
 equal(parse('English;Japanese\n"red\napple";林檎'), [['林檎','red apple']])
 equal(parse('cat\t猫\ndog\t犬', 'tsv', true), [['猫','cat'],['犬','dog']])
 equal(parse('ねこ，cat，feline\n水，water'), [['ねこ','cat','feline'],['水','water']])
+equal(parse('"猫,犬"，pets'), [['猫,犬','pets']])
+equal(parse('"赤,\n青";colors'), [['赤, 青','colors']])
+equal(parse('Kana,English,Japanese\nがっこう,school,学校'), [['学校','school']])
 equal(parse('お茶 tea\n青い空 : blue sky\n犬 - dog'), [['お茶','tea'],['青い空','blue sky'],['犬','dog']])
 equal(parse('猫です。犬です！猫です。'), [['猫です',''],['犬です','']])
 equal(parse('朝，雨です。夜は晴れ。'), [['朝，雨です',''],['夜は晴れ','']])
@@ -24,6 +28,11 @@ assert.throws(() => parse(Array.from({length:1001}, (_, i) => '猫' + i).join('�
 assert.ok(parse('東京で猫を見た。','words').some(([v]) => v.includes('猫')))
 equal(parse('#separator:tab\n#html:true\n#deck column:1\n#tags column:4\nDeck\t<b>水</b>\twater &amp; ice\tN5'),
   [['水','water & ice']])
+const ruby = '<ruby>学<rp>(</rp><rt>がく</rt><rp>)</rp>校<rt>こう</rt></ruby>'
+equal(parse('#separator:tab\n#html:true\n' + ruby + '\t<b>school</b><br>building[sound:clip.mp3]\n' +
+  '<span title="x > y">食</span>べる\tto <i>eat</i> &amp; drink'),
+  [['学校','school building'],['食べる','to eat & drink']])
+equal(parse('#separator:tab\n#html:false\n' + ruby + '\tschool'), [[ruby,'school']])
 equal(parse('猫,<img src=x onerror=alert(1)>'), [['猫','<img src=x onerror=alert(1)>']])
 assert.throws(() => parse('猫,"unfinished'), /quot/i)
 assert.throws(() => parse('猫,"cat"x'), /separator/i)
@@ -66,6 +75,31 @@ equal(metrics(), [])
 sandbox.localStorage.getItem = () => JSON.stringify(Array(51).fill({method:'paste',count:2,seconds:2}))
 assert.equal(metrics().length, 50)
 console.log('Import parsing, corrections, file validation and timing passed.')
+
+// Build just the parts read by the importer, with phonetic guides in both string formats.
+function workbookFixture() {
+  const parts = {
+    'xl/workbook.xml': '<workbook xmlns:r="urn:rels"><sheets><sheet r:id="r1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/sharedStrings.xml': '<sst><si><r><t>学</t></r><r><t>校</t></r><rPh sb="0" eb="2"><t>ガッコウ</t></rPh></si></sst>',
+    'xl/worksheets/sheet1.xml': `<worksheet><sheetData>
+      <row><c r="A1" t="inlineStr"><is><t>English</t></is></c><c r="B1" t="inlineStr"><is><t>Japanese</t></is></c></row>
+      <row><c r="A2" t="inlineStr"><is><t>school</t></is></c><c r="B2" t="s"><v>0</v></c></row>
+      <row><c r="A3" t="inlineStr"><is><t>red
+      apple</t></is></c><c r="B3" t="inlineStr"><is><t>林檎</t><rPh sb="0" eb="2"><t>リンゴ</t></rPh></is></c></row>
+    </sheetData></worksheet>`
+  }
+  const zip = `
+import io, json, sys, zipfile
+data = io.BytesIO()
+with zipfile.ZipFile(data, 'w', zipfile.ZIP_DEFLATED) as archive:
+    for path, xml in json.load(sys.stdin.buffer).items():
+        archive.writestr(path, xml)
+sys.stdout.buffer.write(data.getvalue())
+`
+  return execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-B', '-c', zip],
+    {input:JSON.stringify(parts)})
+}
 
 async function dialogCheck() {
   const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
@@ -134,6 +168,16 @@ async function dialogCheck() {
       await get('save').onclick()
       check(saved.name === 'No timing' && !localStorage.length, 'Missing timing module bypassed opt-out')
     })
+    await page.evaluate(() => {
+      window.Imports.open({lists:[], data:{importOutcomes:{enabled:false}}})
+    })
+    await page.click('[data-method="file"]')
+    await page.setInputFiles('#import-file', {name:'words.xlsx', mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer:workbookFixture()})
+    await page.waitForFunction(() => !document.getElementById('import-file').disabled)
+    assert.equal(await page.locator('#import-source-error').textContent(), '')
+    equal(await page.locator('#import-rows input[type=text]').evaluateAll(inputs => inputs.map(i => i.value)),
+      ['学校','school','林檎','red apple'])
     console.log('Mobile import dialog passed.')
   } finally { await browser.close() }
 }

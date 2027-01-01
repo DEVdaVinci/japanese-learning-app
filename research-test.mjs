@@ -76,6 +76,12 @@ test('exclude lists, existing contacts, previews and previous trials including s
   assert.deepEqual(remaining,pool.slice(12))
 })
 
+test('exclude skill checks even after a list is removed and the meaning changes', () => {
+  const key = JSON.stringify([pool[0][0], 'another gloss'])
+  const data = {abilities:{events:[{key, at:80, verified:false, assisted:true}]}}
+  assert.deepEqual(available(data,[]),pool.slice(1))
+})
+
 test('balanced random treatment within blocks, fixed before study and stable across reload', () => {
   const trial = start()
   const other = assign(pool.slice(0,8),24,100,() => .99)
@@ -160,6 +166,33 @@ test('outside study is flagged separately without changing the legacy log or del
   assert.equal(trial.items[0].contacts,1)
   assert.equal(trial.items[0].test,undefined)
   assert.equal(data.research.actions,undefined)
+})
+
+test('previews and skill checks count once before each first response, regardless of recording settings', () => {
+  const trial = start()
+  const prompt = next(trial,trial.target)
+  const item = trial.items[prompt.id]
+  const key = JSON.stringify([item.ja,'alternate meaning'])
+  const data = {research:{enabled:false,trials:[trial]},
+    previews:[{at:trial.start - 1,key},{at:trial.start + 1,key}],
+    abilities:{events:[{at:trial.reviewAt,key,assisted:true,verified:false}]}}
+  const before = structuredClone(data)
+  capture(data,[])
+  capture(data,[])
+  assert.equal(item.contacts,2)
+  assert.deepEqual(data.abilities,before.abilities)
+  assert.deepEqual(data.previews,before.previews)
+  assert.equal(data.research.actions,undefined)
+  assert.equal(summarize(trial).reduce((n,r) => n + r.outsideContacts,0),1)
+  const first = record(trial,prompt,trial.target,500,'wrong','Easy','answer')
+  data.previews.push({at:trial.target + 1,key})
+  data.abilities.events.push({at:trial.target + 2,key,verified:true,verdict:'correct'})
+  capture(data,[])
+  assert.equal(item.contacts,2)
+  assert.equal(item.test,first)
+  assert.equal(item.test.correct,false)
+  assert.equal(item.extra,before.research.trials[0].items[prompt.id].extra)
+  assert.equal(item.review,before.research.trials[0].items[prompt.id].review)
 })
 
 // Small DOM fixture for the public dialog, including async saves and reopening.

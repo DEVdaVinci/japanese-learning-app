@@ -102,6 +102,7 @@ async function main() {
     await button('Submit').click()
     await page.getByRole('heading',{name:'Review the spelling'}).waitFor()
     await button('Continue').click()
+    await page.evaluate(()=>nextWrite)
     let current = await trial()
     const first = current.items.find(i=>i.practice)
     assert.equal(first.practice.correct,false)
@@ -117,20 +118,26 @@ async function main() {
     assert.deepEqual(current.items.map(({ja,extra,review})=>({ja,extra,review})),
       assigned.items.map(({ja,extra,review})=>({ja,extra,review})))
     assert.deepEqual(current.items.find(i=>i.ja===first.ja).practice,firstResult)
-    // Continue all remaining first and extra attempts through the UI.
-    for(let i=0;i<8;i++){
+    // The next screen appears only after the IndexedDB save finishes. Wait for
+    // feedback on every assigned prompt, even if the write takes several frames.
+    const remaining=current.items.filter(i=>!i.practice).length
+    const extras=current.items.filter(i=>i.extra).length
+    for(let i=0;i<remaining+extras;i++){
+      const stage=i<remaining?'First practice':'Extra practice'
+      await page.getByRole('heading',{name:stage,exact:true}).waitFor()
       const input=page.getByLabel('Type the exact hiragana spelling')
-      if(!await input.count())break
       const english=await page.locator('dialog h3').innerText()
       const item=current.items.find(i=>i.en===english)
       assert(item)
       await input.fill(item.ja)
       await button('Submit').click()
-      if(await button('Continue').count())await button('Continue').click()
+      await page.getByRole('heading',{name:'Correct',exact:true}).waitFor()
+      await button('Continue').click()
       current=await trial()
     }
     assert.deepEqual(current.items.find(i=>i.ja===first.ja).practice,firstResult)
     assert(current.items.every(i=>i.practice))
+    assert(current.items.every(i=>i.extra ? i.extraPractice?.correct===true : !i.extraPractice))
     // Close and reopen to exercise the fixed delayed window.
     await page.keyboard.press('Escape')
     await page.clock.setFixedTime(start+24*3600000-1)
@@ -145,7 +152,13 @@ async function main() {
     await button('Ready now · View').click()
     await button('Continue now').click()
     await page.getByRole('heading',{name:'Delayed check'}).waitFor()
+    const delayedPrompt=await page.getByRole('heading',{name:'Delayed check'}).elementHandle()
     await button('I forgot').click()
+    // A clicked button can update the live profile ahead of the device
+    // transaction. Reopen only after the task has advanced and committed.
+    await page.waitForFunction(el=>!el.isConnected,delayedPrompt)
+    await delayedPrompt.dispose()
+    await page.evaluate(()=>nextWrite)
     current=await trial()
     assert.equal(current.items.filter(i=>i.test).length,1)
     assert.equal(current.items.find(i=>i.test).test.correct,false)

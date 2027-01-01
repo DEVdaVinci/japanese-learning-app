@@ -2,7 +2,7 @@
 // refreshed independently through the pack dialog.
 const root = self.registration.scope
 const prefix = 'japanese-course:' + root + ':'
-const revision = '3'
+const revision = '4'
 const catalog = prefix + 'catalog'
 const record = root + '.pack-' + revision
 const page = root + 'index.html'
@@ -58,8 +58,9 @@ async function current(key = record) {
 
 // A release number identifies immutable course files. Repairs and changes
 // of audio selection may fill gaps, but must agree with previously saved bytes.
-async function download(url, pack, previous) {
-  const response = await fetch(url, { cache: 'no-store', redirect: 'error' })
+async function download(url, pack, previous, reuse) {
+  const cached = reuse && await reuse.match(url)
+  const response = cached || await fetch(url, { cache: 'no-store', redirect: 'error' })
   if (response.status !== 200) throw Error('Could not download ' + url.slice(root.length))
   const bytes = await response.clone().arrayBuffer()
   const type = response.headers.get('content-type') || ''
@@ -90,16 +91,17 @@ async function download(url, pack, previous) {
     throw Error('Version ' + pack.version + ' changed at ' + url.slice(root.length) + '. A new version number is required.')
   }
   pack.hashes[url] = hash
+  pack.bytes = (pack.bytes || 0) + bytes.byteLength
   return response
 }
 
-async function saveFiles(cache, urls, pack) {
+async function saveFiles(cache, urls, pack, reuse) {
   let failure
   async function next() {
     while (urls.length && !failure) {
       const url = urls.shift()
       try {
-        await cache.put(url, await download(url, pack))
+        await cache.put(url, await download(url, pack, null, reuse))
       } catch (error) {
         failure = error
       }
@@ -109,30 +111,51 @@ async function saveFiles(cache, urls, pack) {
   if (failure) throw failure
 }
 
+function selected(pack) {
+  if (pack.withAudio) return pack.recordings
+  const paths = Object.values(pack.selection || {}).flat()
+  return [...new Set(paths)].map(path => root + path)
+}
+
 // Publish only after every file has been stored. A failed update keeps the
 // previous course usable, including its original HTML and scripts.
-async function save(withAudio, previous) {
+async function save({withAudio, selection = {}, automatic = false}, previous, extend = false) {
   const old = await current()
   const db = await caches.open(catalog)
   const pack = { hashes: {} }
-  const response = await download(page, pack, old || previous)
+  // Automatic additions stay on the installed release. Recheck hashes while
+  // copying the old files so only newly selected recordings use mobile data.
+  const reuse = extend && await caches.open(old.name)
+  const response = await download(page, pack, old || previous, reuse)
+  if (extend && pack.version !== old.version) throw Error('Save the new course version first.')
   pack.name = prefix + crypto.randomUUID()
-  pack.withAudio = withAudio
+  pack.withAudio = withAudio === true
+  pack.automatic = !pack.withAudio && automatic === true
   const cache = await caches.open(pack.name)
   try {
     await cache.put(page, response)
-    await saveFiles(cache, pack.lessons.slice(1), pack)
+    await saveFiles(cache, pack.lessons.slice(1), pack, reuse)
     const audioScript = pack.lessons.find(asset => asset.split('?')[0] === audioMap)
     if (audioScript) {
       const script = await cache.match(audioScript)
       const paths = lessonAudio(await script.text())
       pack.recordings = [...new Set([...pack.recordings, ...paths])]
     }
-    if (withAudio) {
+    if (!pack.withAudio) {
+      pack.selection = {}
+      const allowed = new Set(pack.recordings)
+      for (const [id, paths] of Object.entries(selection)) {
+        if (!/^[a-z][a-z\d-]*$/.test(id) || !Array.isArray(paths) || !paths.length) throw Error('Invalid lesson selection.')
+        if (!paths.every(path => allowed.has(root + path))) throw Error('Lesson audio has changed. Restart and check your selection.')
+        pack.selection[id] = paths
+      }
+    }
+    const files = selected(pack)
+    if (files.length) {
       try {
-        await saveFiles(cache, [...pack.recordings], pack)
+        await saveFiles(cache, [...files], pack, reuse)
       } catch (error) {
-        if (previous || old) throw error
+        if (previous || old || !pack.withAudio) throw error
         await Promise.all(pack.recordings.map(url => cache.delete(url)))
         pack.withAudio = false
       }
@@ -153,7 +176,11 @@ async function install() {
   const db = await caches.open(catalog)
   const previous = (await db.keys()).find(key => key.url.startsWith(root + '.pack-'))
   const installed = previous && await current(previous)
-  await save(installed?.withAudio ?? true, installed)
+  await save({
+    withAudio: installed?.withAudio ?? true,
+    automatic: installed?.automatic,
+    selection: installed?.selection
+  }, installed)
 }
 
 self.addEventListener('install', event => event.waitUntil(install()))
@@ -175,11 +202,12 @@ async function health(staged) {
   const cache = await caches.open(pack.name)
   const urls = new Set((await cache.keys()).map(key => key.url))
   const count = files => files.filter(url => urls.has(url)).length
-  const required = pack.withAudio ? pack.lessons.concat(pack.recordings) : pack.lessons
+  const required = pack.lessons.concat(selected(pack))
   const missing = required.find(url => !urls.has(url))
   const synthetic = pack.recordings.filter(url => url.startsWith(root + 'audio/lesson/'))
   return {
     version: pack.version, withAudio: pack.withAudio,
+    selected: Object.keys(pack.selection || {}), automatic: !!pack.automatic, bytes: pack.bytes,
     firstMissing: missing?.slice(root.length),
     lessons: count(pack.lessons), total: pack.lessons.length,
     audio: count(pack.recordings), clips: pack.recordings.length,
@@ -189,12 +217,19 @@ async function health(staged) {
 
 let operations = Promise.resolve()
 self.addEventListener('message', event => {
-  const {action, withAudio} = event.data || {}
+  const {action, selection} = event.data || {}
   if (action === 'restart') return event.waitUntil(self.skipWaiting())
-  if (!event.ports[0] || !['status', 'save', 'updates'].includes(action)) return
+  if (!event.ports[0] || !['status', 'save', 'updates', 'extend'].includes(action)) return
   operations = operations.then(async () => {
     try {
-      if (action === 'save') await save(withAudio === true)
+      if (action === 'save') await save(event.data)
+      if (action === 'extend') {
+        const old = await current()
+        const ids = Object.keys(selection || {})
+        if (old?.automatic && old.version === event.data.version && ids.length === 1 && !Object.hasOwn(old.selection, ids[0])) {
+          await save({automatic:true, selection:{...old.selection, ...selection}}, null, true)
+        }
+      }
       const status = await health()
       if (action === 'updates') {
         const latest = { hashes: {} }

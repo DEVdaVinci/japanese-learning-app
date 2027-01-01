@@ -26,7 +26,9 @@
   const common = {at: time, startedAt: time, ms: n => Number.isFinite(n) && n >= 0 && n <= 8640000000000000,
     assisted: bool, selfChecked: bool}
   const fields = {
-    attempts: {...common, key: k => typeof k === 'string' && /^[\w-]{1,80}\/\d{1,6}\/(?:\d{1,6}|free)(?:\/alternate)?$/.test(k),
+    attempts: {...common, key: k => typeof k === 'string' &&
+      /^[\w-]{1,80}\/\d{1,6}\/(?:\d{1,6}|free)(?:\/(?:alternate|reading|recognition))?$/.test(k),
+      formId: value => typeof value === 'string' && value.startsWith('v1/'),
       unit: id, skill: s => typeof s === 'string' && /^[a-zA-Z0-9 /-]{1,80}$/.test(s),
       verified: bool, verdict: oneOf('correct','incorrect','unverified','skipped'),
       due: n => n === null || time(n), interval: n => Number.isFinite(n) && n >= 0 && n <= 730,
@@ -61,6 +63,13 @@
       result.ms ??= 0
       result.unit ??= result.key.split('/').slice(0, 2).join('/')
       check(result.key.startsWith(result.unit + '/'))
+      // Keep substitutions distinct from listening and spelling. A known form
+      // marks previous exposure on this device. Freshness itself is device-local.
+      const base = result.key.replace(/\/(?:alternate|reading|recognition)$/, '')
+      if (result.formId !== undefined) check(result.formId === 'v1/' + base)
+      if (result.key.endsWith('/reading')) check(result.skill === 'reading' && result.assisted === true)
+      if (result.key.endsWith('/recognition')) check(result.skill === 'recognition' && result.choice === true)
+      if (result.assisted) check(!result.delayed && !result.transfer)
     } else {
       check(result.word && result.kind && result.method && result.ms !== undefined)
     }
@@ -88,19 +97,27 @@
 
   // Never resolve disagreements by device clock. Compare whole groups to retain
   // multiple contacts with identical timestamps, including exact repeats.
+  function identity(name, row) {
+    return name === 'completed' ? row : name === 'attempts' ? json([row.key, row.at]) :
+      json([wordKey(row.word), row.session, row.at, row.kind])
+  }
   function groups(name, rows) {
     const result = new Map()
     for (const row of rows || []) {
-      const key = name === 'completed' ? row : name === 'attempts' ? json([row.key, row.at]) :
-        json([wordKey(row.word), row.session, row.at, row.kind])
+      const key = identity(name, row)
       if (!result.has(key)) result.set(key, [])
       result.get(key).push(row)
     }
     return result
   }
-  function compare(local, packets) {
+  function trialWords(local) {
+    return new Set((local.sessions || []).flatMap(s => s.trial?.items?.map(item => item.key) || []))
+  }
+  function compare(local, packets, source) {
     const send = {}, receive = empty()
-    let conflicts = 0
+    const choices = []
+    let protectedCount = 0
+    const trials = trialWords(source?.local || {})
     for (const k of Object.keys(local)) {
       const here = groups(k, local[k])
       const there = new Map()
@@ -118,13 +135,27 @@
         }
       }
       for (const [id, versions] of there) {
-        if (versions.size > 1 || (here.has(id) && !versions.has(json(here.get(id))))) conflicts++
-        else if (!here.has(id)) {
+        const current = here.get(id)
+        const variants = [...versions.values()].filter(group => json(group) !== json(current))
+        if (!variants.length) continue
+        if (k === 'practice' && trials.has(wordKey(variants[0][0].word))) {
+          protectedCount++
+          continue
+        }
+        if (current || variants.length > 1) {
+          const saved = source?.history.get(id)
+          const known = saved && json(current) === saved.active ? saved.others : []
+          const prior = new Set(known.map(rows => json(rows.map(row => project(k, row, false)))))
+          const unseen = variants.filter(group => !prior.has(json(group)))
+          if (unseen.length) choices.push({k, id, current, variants:unseen})
+        } else {
           for (const row of versions.values().next().value) receive[k].push(row)
         }
       }
     }
-    return {send, receive, conflicts}
+    const result = {send, receive, conflicts:choices.length}
+    if (source) Object.assign(result, {choices, protectedCount})
+    return result
   }
 
   // A random 256-bit pairing key, never a human password or a recovery checksum.
@@ -241,50 +272,116 @@
       const state = tx.objectStore('state')
       const practice = tx.objectStore('practice')
       const local = state.get('local')
+      const archive = mode === 'readonly' && state.get('handoff.variants')
       const events = practice.getAll()
       let result, error
       tx.oncomplete = () => resolve(result)
       tx.onabort = () => reject(error || tx.error || new HandoffError('Local update interrupted. Retry the transfer.'))
       events.onsuccess = () => {
-        try { result = visit(local.result, events.result, state, practice) }
+        try { result = visit(local.result, events.result, state, practice, archive?.result) }
         catch (e) { error = e; tx.abort() }
       }
     })
   }
   function snapshot(ctx, allowed) {
     check(allowed.length, 'Choose at least one progress category.')
-    return access(ctx.db, 'readonly', (stored, log) => {
+    return access(ctx.db, 'readonly', (stored, log, state, practice, archive) => {
       check((stored?.revision ?? 0) === ctx.data.revision && json(log) === json(ctx.log), stale)
       const local = stored || structuredClone(ctx.data)
-      return {stored, local, log, rows: select(local, log, allowed)}
+      const history = archive && local.handoffProfile === archive.profile ? archive.history : new Map()
+      return {stored, local, log, rows: select(local, log, allowed), history}
     })
   }
+  function transferred(k, e) {
+    return k === 'practice' ? {...e, key: wordKey(e.word)} :
+      {...e, reason: 'Transferred result', source: 'handoff', inputMode: '—'}
+  }
+  // Replace a group at its original position. Keep complete local records (including
+  // local-only fields) in the same transaction, outside progress files and backups.
+  function resolve(local, log, history, decisions, receive) {
+    for (const k of ['attempts','practice']) {
+      const selected = decisions.filter(d => d.k === k)
+      if (!selected.length) continue
+      const active = k === 'practice' ? log : local.course.events
+      const existing = groups(k, active)
+      const replacements = new Map()
+      for (const {id, current, variants, choice, saved} of selected) {
+        const old = existing.get(id) || []
+        const prior = history.get(id)
+        const alternatives = prior && prior.active === json(current) ? prior.others.slice() : []
+        let chosen = old
+        if (saved) {
+          check(alternatives.includes(choice), stale)
+          chosen = choice
+          alternatives.splice(alternatives.indexOf(choice), 1)
+        } else {
+          for (const variant of variants) {
+            const imported = variant.map(e => transferred(k, e))
+            if (variant === choice) chosen = imported
+            else alternatives.push(imported)
+          }
+        }
+        if (chosen !== old && old.length) alternatives.push(old)
+        check(chosen.length)
+        history.set(id, {active:json(chosen.map(e => project(k, e, false))), others:alternatives})
+        if (!old.length) {
+          for (const row of choice) receive[k].push(row)
+        } else if (chosen !== old) replacements.set(id, chosen)
+      }
+      if (replacements.size) {
+        const updated = []
+        for (const row of active) {
+          const id = identity(k, row)
+          if (!replacements.has(id)) updated.push(row)
+          else {
+            for (const item of replacements.get(id)) updated.push(item)
+            replacements.set(id, [])
+          }
+        }
+        if (k === 'practice') log = updated
+        else local.course.events = updated
+      }
+    }
+    return log
+  }
   function merge(local, log, receive) {
-    const byDate = (a,b) => a.at - b.at
+    // A clock change can leave local contacts out of timestamp order. Keep
+    // their recorded sequence intact, including the order used by trial reports.
+    function insert(active, k) {
+      const additions = receive[k].map(e => transferred(k, e)).sort((a,b) => a.at - b.at)
+      const updated = []
+      let i = 0
+      for (const row of active) {
+        while (i < additions.length && additions[i].at < row.at) updated.push(additions[i++])
+        updated.push(row)
+      }
+      while (i < additions.length) updated.push(additions[i++])
+      return updated
+    }
     if (receive.attempts.length || receive.completed.length) {
       const course = local.course
       check(course, 'Open the course once on this device, then retry.')
       course.completed = course.completed.concat(receive.completed)
-      course.events = course.events.concat(receive.attempts.map(e => ({...e, reason: 'Transferred result',
-        source: 'handoff', inputMode: '—'}))).sort(byDate)
+      if (receive.attempts.length) course.events = insert(course.events, 'attempts')
     }
     if (receive.practice.length) {
-      log = log.concat(receive.practice.map(e => ({...e, key: wordKey(e.word)}))).sort(byDate)
+      log = insert(log, 'practice')
     }
     return log
   }
   function canApply(ctx) {
-    return !ctx.data.run && !ctx.data.course?.session &&
+    return !ctx.data.run && !ctx.data.course?.session && !ctx.data.course?.assessment &&
       !document.querySelector('dialog[open]:not(#jla-handoff)') && !document.hidden
   }
-  async function apply(ctx, source, receive) {
+  async function apply(ctx, source, receive, decisions = []) {
     const {data, db} = ctx
     check(canApply(ctx), 'Finish the active lesson and close other panels before adding progress.')
     const revision = source.local.revision
     check(Number.isSafeInteger(revision + 1) && data.revision === revision, stale)
     const local = structuredClone(source.local)
     // An initialized but as yet unsaved course is possible on a fresh installation.
-    const courseChanged = receive.attempts.length || receive.completed.length
+    const courseChanged = receive.attempts.length || receive.completed.length || decisions.some(d => d.k === 'attempts')
+    const practiceChanged = receive.practice.length || decisions.some(d => d.k === 'practice')
     if (courseChanged) {
       check(data.course, 'Open the course once on this device, then retry.')
       if (!local.course) {
@@ -294,8 +391,12 @@
     }
     const beforeCourse = c => json([c?.events, c?.completed])
     const baseline = courseChanged && beforeCourse(local.course)
-    const next = merge(local, source.log, receive)
-    const refresh = receive.practice.length && typeof practiceIndex === 'function' &&
+    const history = new Map(source.history)
+    if (decisions.length) local.handoffProfile ??= encode(random(18))
+    const additions = structuredClone(receive)
+    const resolved = resolve(local, source.log, history, decisions, additions)
+    const next = merge(local, resolved, additions)
+    const refresh = practiceChanged && typeof practiceIndex === 'function' &&
       typeof historyIndex !== 'undefined' && typeof log !== 'undefined' && ctx.log === log
     const index = refresh && practiceIndex(next)
     local.revision++
@@ -306,10 +407,12 @@
       await access(db, 'readwrite', (current, events, state, practice) => {
         check(canApply(ctx) && data.revision === revision && json(current) === json(source.stored) &&
           json(events) === json(source.log) && json(ctx.log) === json(events) &&
+          (!practiceChanged || json(data.sessions) === json(local.sessions)) &&
           (!courseChanged || baseline === beforeCourse(data.course)), stale)
-        if (receive.practice.length) {
-          // The app reads contacts in primary key order. Only rebuild if older
-          // contacts need inserting. All original rows survive in the same transaction.
+        if (decisions.length) state.put({profile:local.handoffProfile, history}, 'handoff.variants')
+        if (practiceChanged) {
+          // The app reads contacts in primary key order. Rebuild only for
+          // insertions or replacements, atomically with the alternatives.
           const append = source.log.every((row, i) => row === next[i])
           if (!append) practice.clear()
           for (let i = append ? events.length : 0; i < next.length; i++) practice.add(next[i])
@@ -318,11 +421,12 @@
       })
       check(data.revision === revision, 'Progress committed. Reload before continuing.')
       data.revision = local.revision
+      if (decisions.length) data.handoffProfile = local.handoffProfile
       if (courseChanged) {
         data.course.completed = local.course.completed
         data.course.events = local.course.events
       }
-      if (receive.practice.length) {
+      if (practiceChanged) {
         ctx.log.length = 0
         for (const e of next) ctx.log.push(e)
         // index.html keeps these two derived values in global lexical bindings.
@@ -366,13 +470,16 @@
     return added + ' added here.' + (conflicts ? ' ' + conflicts +
       (conflicts === 1 ? ' conflict' : ' conflicts') + ' kept separate. Local versions and source files preserved.' : '')
   }
+  function trialNotice(n) {
+    return n ? ' ' + n + ' word practice groups skipped to protect local experiments.' : ''
+  }
   async function exchange(active) {
     const {ctx, allowed, folder, key} = active
     check(await folder.queryPermission({mode: 'readwrite'}) === 'granted',
       'Folder access expired. Stop and reconnect, or use a file.')
     const {packets, size} = await scan(folder, key)
     const source = await snapshot(ctx, allowed)
-    const {send, receive, conflicts} = compare(source.rows, packets)
+    const {send, receive, conflicts, protectedCount} = compare(source.rows, packets, source)
     const sent = count(send), incoming = count(receive)
     if (sent) {
       const file = await seal(send, key)
@@ -381,13 +488,13 @@
     }
     if (!active.receive) {
       return (sent ? sent + ' saved to folder. ' : 'Folder checked. ') +
-        'Automatic additions off. ' + incoming + ' available for manual review. ' + conflicts + ' conflicts skipped.'
+        'Automatic additions off. ' + incoming + ' available for manual review. ' + conflicts + ' conflicts skipped.' + trialNotice(protectedCount)
     }
     const waiting = incoming && (!canApply(ctx) ||
       (!ctx.data.course && (receive.attempts.length || receive.completed.length)))
     if (incoming && !waiting) await apply(ctx, source, receive)
     return (sent ? sent + ' saved to folder. ' : 'Folder checked. ') +
-      summary(waiting ? 0 : incoming, conflicts) +
+      summary(waiting ? 0 : incoming, conflicts) + trialNotice(protectedCount) +
       (waiting ? ' ' + incoming + ' waiting. Open the course and finish active lessons to receive.' : '')
   }
   function run(active, explicit) {
@@ -445,6 +552,11 @@
         #jla-handoff fieldset{min-width:0;margin:0;padding:0;border:none}
         #jla-handoff .actions{margin:10px 0;gap:8px}
         #jla-handoff .card{margin:18px 0;padding:16px}
+        #jla-handoff #hf-result{overflow-wrap:anywhere}
+        #jla-handoff .hf-choice{margin:14px 0}
+        #jla-handoff .hf-choice legend{font-family:inherit;font-size:16px;font-weight:600}
+        #jla-handoff .hf-choice pre{font-size:13px;white-space:pre-wrap;margin:5px 0}
+        #jla-handoff .hf-choice select{width:100%;min-height:44px;font:inherit}
         #jla-handoff input[type=checkbox]{accent-color:var(--ink);width:20px;height:20px;flex:none}
         #jla-handoff input:not([type=checkbox]),#jla-handoff textarea{font:16px monospace;color:inherit;display:block;
           width:100%;min-width:0;border-radius:8px;border:1px solid #a9bcb3;background:white;margin:6px 0;padding:10px}
@@ -461,14 +573,14 @@
         <p role="alert" class="bad" tabindex="-1"></p><p role="status" class="good" tabindex="-1"></p>
         <section id="hf-active" hidden>
           <div class="kicker">Automatic · this tab</div><h3>Shared folder</h3>
-          <p></p><div class="actions">${button('check','Check now','primary')}${button('stop','Stop sharing')}</div>
+          <p></p><div class="actions">${button('check','Check now','primary')}${button('folder','Review folder')}${button('stop','Stop sharing')}</div>
           <small>Close this panel to resume checks. Stop to change categories or remove files written during this connection.
           Closing this panel keeps sharing on. Reloading or closing the tab stops sharing and leaves files in place.</small>
         </section>
         <fieldset id="hf-setup">
           <legend>Choose what travels</legend>
           <p>Only selected categories can leave or enter this device. New records are added.
-          Conflicting results stay separate. Deleted progress can return from older files.</p>
+          Review conflicting results to choose which version counts. Deleted progress can return from older files.</p>
           ${names.map(k => `<label class="choice"><input type="checkbox" value="${k}" autocomplete="off">
             <span><strong>${categories[k][0]}</strong><small>${categories[k][1]}</small></span></label>`).join('')}
           <small>Answers, recordings, transcripts, paused lessons, lists, research consent and backups stay here.
@@ -503,6 +615,7 @@
             <div class="actions">${button('paste','Review text')}</div>
           </details>
         </fieldset>
+        <div class="actions">${button('history','Review saved alternatives')}</div>
         <section id="hf-result" class="card" hidden></section>
       </div>`
     const find = selector => dialog.querySelector(selector)
@@ -531,9 +644,13 @@
         if (session.status) notify(session.status, session.problem)
       }
     }
-    function options() {
+    function selected() {
       const allowed = names.filter(name => setup.querySelector('input[value="' + name + '"]').checked)
       check(allowed.length, 'Choose at least one progress category.')
+      return allowed
+    }
+    function options() {
+      const allowed = selected()
       available()
       const code = input.value.trim()
       check(/^[\w-]{43}$/.test(code), 'Create a pairing key or enter the key from your other device.')
@@ -546,16 +663,61 @@
       heading.tabIndex = -1
       heading.focus()
     }
-    async function review(read) {
+    async function review(allowed, packets, savedOnly = false) {
+      const source = await snapshot(ctx, allowed)
+      const {receive, choices, protectedCount} = compare(source.rows, packets, source)
+      if (savedOnly) {
+        const trials = trialWords(source.local)
+        for (const k of allowed) {
+          for (const [id, current] of groups(k, source.rows[k])) {
+            const saved = source.history.get(id)
+            if (saved?.active !== json(current)) continue
+            if (k === 'practice' && trials.has(wordKey(current[0].word))) continue
+            choices.push({k, id, current, variants:saved.others, saved:true})
+          }
+        }
+      }
+      preview = {source, receive, choices}
+      show(`<h3>${savedOnly ? 'Saved alternatives' : 'Review additions'}</h3><p>${allowed.map(k => categories[k][0] + ' · ' + receive[k].length).join('<br>')}</p>
+        <p>${choices.length} conflicts. ${trialNotice(protectedCount)}</p>
+        ${choices.length ? '<p>Choose which results count here. Applying a choice saves the other versions on this device. Review saved alternatives to switch back. Active results can travel during sharing.</p>' : ''}
+        <div id="hf-choices"></div>
+        <div class="actions">${count(receive) || choices.length ? button('add',choices.length ? 'Apply choices and additions' : 'Add progress','primary') : 'Nothing to add.'}
+        ${button('cancel','Dismiss')}</div>`)
+      for (const group of choices) {
+        const {k,current,variants,saved} = group
+        const first = variants[0][0]
+        const box = document.createElement('fieldset')
+        box.className = 'hf-choice'
+        const title = document.createElement('legend')
+        title.textContent = categories[k][0] + ' · ' + (first.key || first.word.join(' / ')) + ' · ' + new Date(first.at).toLocaleString()
+        const label = document.createElement('label')
+        label.textContent = 'Use for progress'
+        const menu = document.createElement('select')
+        menu.add(new Option('Decide later', ''))
+        label.append(menu)
+        box.append(title)
+        function version(rows, text, value) {
+          menu.add(new Option(text, value))
+          const view = document.createElement('details')
+          const heading = document.createElement('summary')
+          const detail = document.createElement('pre')
+          const projected = rows.map(e => project(k,e,false))
+          heading.textContent = text + ' · ' + projected.map(e => e.verdict ?? (e.ok == null ? e.kind : e.ok ? 'correct' : 'incorrect')).join(', ')
+          detail.textContent = projected.map(e => Object.entries(e).map(([field,v]) => field + ' = ' + json(v)).join('\n')).join('\n\n')
+          view.append(heading,detail)
+          box.append(view)
+        }
+        if (current) version(current, 'This device', 'here')
+        variants.forEach((rows,i) => version(rows, (saved ? 'Saved ' : 'Incoming ') + (i + 1), String(i)))
+        box.append(label)
+        find('#hf-choices').append(box)
+      }
+    }
+    async function reviewFile(read) {
       const {allowed, code} = options()
       const rows = await unseal(await read(), await importKey(code))
-      const source = await snapshot(ctx, allowed)
-      const {receive, conflicts} = compare(source.rows, [rows])
-      preview = {source, receive, conflicts}
-      show(`<h3>Review additions</h3><p>${allowed.map(k => categories[k][0] + ' · ' + receive[k].length).join('<br>')}</p>
-        <p>Conflicts skipped · ${conflicts}. Original records and files stay intact.</p>
-        <div class="actions">${count(receive) ? button('add','Add progress','primary') : 'Nothing to add.'}
-        ${button('cancel','Dismiss')}</div>`)
+      await review(allowed, [rows])
     }
     const actions = {
       generate() {
@@ -577,6 +739,11 @@
         await run(session, true)
       },
       check: () => run(session, true),
+      async folder() {
+        const {packets} = await scan(session.folder, session.key)
+        await review(session.allowed, packets)
+      },
+      history: () => review(session?.allowed || selected(), [], true),
       async stop() {
         const {folder, writes} = session
         stop()
@@ -607,12 +774,21 @@
         link.href = url
         link.download = filename()
       },
-      paste: () => review(() => find('textarea').value.trim()),
+      paste: () => reviewFile(() => find('textarea').value.trim()),
       add: async () => {
-        const {source, receive, conflicts} = preview
-        await apply(ctx, source, receive)
+        const {source, receive, choices} = preview
+        const decisions = []
+        result.querySelectorAll('select').forEach((menu,i) => {
+          const group = choices[i]
+          if (!menu.value || (group.saved && menu.value === 'here')) return
+          const choice = menu.value === 'here' ? null : group.variants[Number(menu.value)]
+          decisions.push({...group, choice})
+        })
+        if (!count(receive) && !decisions.length) return 'No changes selected.'
+        await apply(ctx, source, receive, decisions)
         reset()
-        return summary(count(receive), conflicts)
+        return summary(count(receive), choices.length - decisions.length) +
+          (decisions.length ? ' Choices saved here · ' + decisions.length + '.' : '')
       },
       cancel: reset
     }
@@ -661,7 +837,7 @@
     file.addEventListener('change', () => {
       const item = file.files[0]
       file.value = ''
-      if (item) perform('file', () => review(() => readFile(item)))
+      if (item) perform('file', () => reviewFile(() => readFile(item)))
     })
     dialog.addEventListener('cancel', e => { if (busy) e.preventDefault() })
     dialog.addEventListener('close', () => {

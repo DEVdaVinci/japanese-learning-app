@@ -55,17 +55,66 @@ window.AnswerRepairs = function AnswerRepairs(Course, Kana) {
   revise('lesson-3', 1, 'reading', 'yomu', {
     prompt:'よみません。 Give the dictionary form in Latin letters or hiragana.'
   })
+  revise('lesson-3', 3, 'writing', 'でを', {
+    prompt:'Delayed recall · うち___ざっし___よみます。 Mark the place of reading and the direct object. Enter exactly two hiragana together in that order.',
+    feedback:'Use で for the place where you read and を for what you read. The full sentence is うちでざっしをよみます。',
+    complete:true
+  })
+  revise('lesson-3', 4, 'writing', 'に', {
+    prompt:'はちじ___ねます。 Mark the exact time of going to bed with one hiragana particle.',
+    feedback:'Use に after a specific clock time. はちじにねます means “I go to bed at eight.”'
+  })
+  revise('lesson-3', 5, 'writing', 'みませんか', {
+    prompt:'Invite a friend to watch. Change みます to a polite negative question. Enter just the verb and question particle in hiragana.',
+    feedback:'Keep the stem み and add ませんか. The suggestion みましょう uses a different ending.'
+  })
+  // A clock reading needs context even when the available choices happen
+  // to contain just one valid reading. The same cue is used for speaking.
+  for (const [index, glyph, meaning, reading] of [
+    [1,'一時','one o’clock','いちじ'], [4,'四時','four o’clock','よじ'],
+    [15,'何時','what time','なんじ']
+  ]) {
+    revise('kanji', index, 'grammar', reading, {
+      prompt:'Which clock reading of ' + glyph + ' means “' + meaning + '”?',
+      feedback:'For “' + meaning + '”, read ' + glyph + ' as ' + reading + '.'
+    })
+    revise('kanji', index, 'speaking', reading, {
+      prompt:'Read ' + glyph + ' aloud to mean “' + meaning + '”.'
+    })
+  }
+  // A number written digit by digit can convey the same quantity. Tell the
+  // learner which notation the closed exercise tests before marking it.
+  for (const unit of kanji?.units || []) {
+    const q = unit.questions.find(item => item.skill === 'writing' && /^Delayed recall/.test(item.prompt))
+    if (!q || !/[十百千万]/.test(q.answers[0])) continue
+    const format = ' Use place-value units (十, 百, 千, 万). Skip zero places and omit any leading 一 before 十.'
+    if (!q.prompt.includes(format)) q.prompt += format
+  }
   revise('extension-1', 1, 'reading', 'Aoi', {
     prompt:'ひろさんのせんせいのなまえはあおいです。 Give the teacher’s name in Latin letters or hiragana.'
   })
   revise('extension-2', 1, 'reading', 'seller', {
     prompt:'The buyer points to a pen and asks the seller そのペンはいくらですか。 Is the pen nearer the buyer or the seller?'
   })
-  // ましょう is also a polite way to propose an activity. Specify which form
-  // this closed item asks for, preserving its objective and transfer prefix.
-  const invite = window.FieldTasks?.find(p => p.id === 'field-3')?.units[0].questions
-    .find(q => q.objective === '3.5' && q.answers[0] === 'ませんか')
-  if (invite) invite.prompt = 'Transfer · 3.5 · Invite a friend with a polite negative question. Complete いっしょにえいがをみ___。 Enter only the missing ending in hiragana.'
+  function field(objective, pass, answer, prompt, feedback) {
+    const q = window.FieldTasks?.find(p => p.id === 'field-' + objective[0])?.units[0].questions
+      .find(item => item.objective === objective && item.prompt.startsWith(pass) && item.answers[0] === answer)
+    if (!q) return
+    q.prompt = pass + ' · ' + objective + ' · ' + prompt
+    q.feedback = feedback
+  }
+  field('2.3','Transfer','あそこ',
+    'The exit is far from both of you. Complete でぐちは___です。 Use the three-hiragana place word in the ここ・そこ series.',
+    'Use あそこ for a place far from both people. あちら can also mean “over there” in the more polite こちら・そちら series.')
+  field('3.3','Transfer','でを',
+    'The team sells tickets at the entrance. いりぐち___チケット___うります。 Mark the place of sale and the direct object. Enter exactly two hiragana together in that order.',
+    'The action happens at the entrance, so use で. The tickets are what you sell, so use を.')
+  field('3.3','Delayed recall','にで',
+    'Go to the hall and watch the film there. ホール___いきます。ホール___えいがをみます。 Use に and で once each. Enter the two hiragana together in order.',
+    'Use に for the destination and で for the place where you watch. へ can also mark a destination, but this exercise asks for に and で.')
+  field('3.5','Transfer','ませんか',
+    'Invite a friend with a polite negative question. Complete いっしょにえいがをみ___。 Enter only the missing ending in hiragana.',
+    'The stem み is already printed. Add ませんか to ask “Would you like to watch?”')
 
   // The overview displays explanation text only. Leave the example audio,
   // scoring rules and saved question identities untouched.

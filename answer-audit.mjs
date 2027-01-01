@@ -68,6 +68,76 @@ for (const [index, goals] of lessonMap.entries()) {
 assert.match(unit('lesson-1',1).explain, /39–40.*K01-07.*K01-08.*121–127/)
 assert.match(unit('lesson-2',1).explain, /128–132/)
 assert.match(unit('lesson-3',1).explain, /without rōmaji/)
+// Independent answer sheet in the order of the three lessons. A test that
+// reads the expected answer from the live item would miss a wrong key.
+const expected = [
+  [
+    ['えみです。','teacher','student'],
+    ['なんさいですか。','major','age'],
+    ['ともだちのだいがく','professor','university']
+  ], [
+    ['これはほんです。','neither','speaker'],
+    ['どの','clock','magazine'],
+    ['どこ','bank','cafe'],
+    ['これはだれのとけいですか。','みお','みう'],
+    ['ゆうさんもにほんじんです。','as well','only'],
+    ['かさではありません','no','yes'],
+    ['せんえんですよ。','agreement','warning']
+  ], [
+    ['かえる → かえります','よむ','よみ'],
+    ['こんばんべんきょうします。','habit','single plan'],
+    ['に and へ','music','school'],
+    ['まいばんじゅうじに','approximate','exact'],
+    ['しませんか','tennis','baseball'],
+    ['あまりよみません。','never','rarely'],
+    ['ほんをうちでよみます。','school','home'],
+    ['では','tea','water']
+  ]
+]
+for (const [i, rows] of expected.entries()) {
+  assert.equal(rows.length, lessonMap[i].length)
+  for (const [j, [choice, text, distractor]] of rows.entries()) {
+    const section = unit('lesson-' + (i+1), j+1)
+    const grammar = section.questions.find(q => q.skill === 'grammar')
+    const reading = section.questions.find(q => q.skill === 'reading')
+    assert(grammar.choices.includes(choice), section.title)
+    for (const option of grammar.choices) {
+      assert.equal(check(grammar,option), option === choice ? 'correct' : 'incorrect', section.title + ' · ' + option)
+    }
+    assert.equal(check(reading,text),'correct',section.title)
+    // These free-text items deliberately leave unknown answers for review.
+    assert.equal(check(reading,distractor),'unverified',section.title)
+  }
+}
+const writing = (pack, section, answer) => unit(pack,section).questions.find(q => q.skill === 'writing' && q.answers[0] === answer)
+for (const [pack,section,answer,wrong] of [
+  ['lesson-1',1,'は',['わ','が']], ['lesson-1',2,'か',['が','ね']],
+  ['lesson-2',5,'も',['は','の']], ['lesson-2',7,'ね',['よ','な']],
+  ['lesson-3',3,'で',['に','へ']], ['lesson-3',4,'に',['で','へ']],
+  ['lesson-3',3,'でを',['でお','をで','にを']],
+  ['field-2',1,'あそこ',['あちら','あれ','そこ']],
+  ['field-3',1,'でを',['をで','でお','にを']],
+  ['field-3',1,'にで',['でに','へで','にを']]
+]) {
+  const q = writing(pack,section,answer)
+  assert.equal(check(q,answer),'correct',q.prompt)
+  for (const input of wrong) assert.equal(check(q,input),'incorrect',q.prompt + ' · ' + input)
+  if (answer.length === 2) assert.match(q.prompt,/hiragana together/)
+}
+assert.match(writing('field-2',1,'あそこ').prompt,/ここ・そこ/)
+assert.match(writing('field-2',1,'あそこ').feedback,/あちら/)
+assert.match(writing('field-3',1,'にで').feedback,/へ/)
+assert.match(writing('lesson-3',5,'みませんか').prompt,/negative question/)
+for (const [index,reading] of [[1,'いちじ'],[4,'よじ'],[15,'なんじ']]) {
+  const q = unit('kanji',index).questions.find(q => q.skill === 'grammar')
+  assert.match(q.prompt,/clock reading/)
+  assert.equal(check(q,reading),'correct')
+}
+for (const [index,answer,digits] of [[2,'十二','一二'],[12,'八千五','八〇〇五'],[13,'二万四千','二四〇〇〇']]) {
+  const q = writing('kanji',index,answer)
+  assert.match(q.prompt,/place-value units/)
+  assert.equal(check(q,digits),'incorrect')
+}
 for (const [index, theme] of [/Optional briefing/, /Optional role-play/, /Optional broadcast/].entries()) {
   const {units} = Course.find(p => p.id === 'advanced-' + (index+1))
   assert.equal(units.length, 2)

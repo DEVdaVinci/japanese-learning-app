@@ -98,19 +98,80 @@ async function run() {
     await Promise.all([page.waitForEvent('load'), pack('restart').click()])
     await verifyDraft()
     assert.equal(await page.evaluate(async () => !!(await navigator.serviceWorker.ready).waiting), false)
+    await dialog(version)
+    await page.locator('[name="course-pack"][value="custom"]').check()
+    const choice = id => page.locator('#pack-choices [value="' + id + '"]')
+    await choice('lesson-1').check()
+    await pack('auto').check()
+    await pack('save').click()
+    await status('Pack saved.')
+    assert.match(await pack('audio').innerText(), /^[1-9]\d?\/102$/)
+    assert.equal(await choice('greetings').isChecked(), false)
+    assert.equal(await page.evaluate(() => document.querySelector('#course-packs').scrollWidth <=
+      document.querySelector('#course-packs').clientWidth), true)
+    await page.evaluate(() => Object.defineProperty(navigator, 'connection', {
+      configurable:true, value:{type:'cellular', effectiveType:'4g'}
+    }))
+    await pack('close').click()
+    await act('packs')
+    await status('Pack saved.')
+    assert.match(await pack('paused').innerText(), /connection/)
+    assert(!await choice('greetings').isChecked())
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'connection', {configurable:true, value:{type:'wifi', effectiveType:'4g'}})
+      Object.defineProperty(navigator.storage, 'estimate', {configurable:true, value:async () => ({quota:200,usage:199})})
+    })
+    await pack('close').click()
+    await page.waitForFunction(() => !document.querySelector('#course-packs').open)
+    await act('packs')
+    await status('Pack saved.')
+    assert.match(await pack('paused').innerText(), /storage/)
+    assert(!await choice('greetings').isChecked())
+    await page.evaluate(() => {
+      Object.defineProperty(navigator.storage, 'estimate', {configurable:true, value:async () => ({quota:1e9,usage:0})})
+    })
+    await pack('close').click()
+    // The current recommendation is Greetings. Wait for the opted-in addition
+    // before disconnecting, then verify both choices after a cold offline load.
+    const savedIds = async () => {
+      const response = await caches.match('./.pack-install-test')
+      return Object.keys((await response.json()).selection).sort()
+    }
+    const deadline = Date.now() + 15000
+    let saved = await page.evaluate(savedIds)
+    while (saved.length < 2 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 250))
+      saved = await page.evaluate(savedIds)
+    }
+    assert.deepEqual(saved, ['greetings','lesson-1'])
     await page.context().setOffline(true)
     server.close()
     server.closeAllConnections()
     await page.reload()
     await verifyDraft()
-    await dialog(version)
+    await act('tools')
+    await act('packs')
+    await status('Lessons and selected audio are ready offline.')
+    assert.equal(await pack('version').innerText(), version)
+    assert(await choice('lesson-1').isChecked())
+    assert.deepEqual(await page.evaluate(savedIds), saved)
+    assert(await choice('greetings').isChecked())
+    assert(!await choice('numbers').isChecked())
+    assert(await pack('auto').isChecked())
+    for (const [prefix, saved] of [['greetings',true],['lesson-1',true],['numbers',false]]) {
+      assert.equal(await page.evaluate(async prefix => {
+        const path = Object.values(window.CourseAudio).find(path => path.startsWith('audio/lesson/' + prefix + '-'))
+        if (!path) throw Error('Missing fixture for ' + prefix)
+        return fetch(path).then(response => response.ok, () => false)
+      }, prefix), saved)
+    }
     await pack('check').click()
-    await status(ready)
+    await status('Lessons and selected audio are ready offline.')
     await pack('close').click()
     await act('resume')
     assert.equal(await field.inputValue(), draft)
     assert.deepEqual(errors, [])
-    console.log('Chromium passed pack installation, failed save, offline rollback, worker restart and draft recovery.')
+    console.log('Chromium passed installation, rollback, restart, draft recovery, selective audio and automatic next-lesson download.')
   } finally {
     server.close()
     server.closeAllConnections()

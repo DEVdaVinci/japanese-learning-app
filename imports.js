@@ -13,6 +13,29 @@
     if (text.length > maxText) throw Error('Choose a smaller section (up to 500,000 characters).')
   }
 
+  // Only separators outside quoted fields count, even on a multiline first row.
+  function detectSeparator(text) {
+    const separators = ['\t', ',', '，', ';']
+    const found = new Set()
+    let quoted = false, start = true
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i]
+      if (quoted) {
+        if (c === '"' && text[i + 1] === '"') i++
+        else if (c === '"') quoted = false
+      } else if (c === '\n') {
+        if (!start || found.size) break
+      } else if (separators.includes(c)) {
+        found.add(c)
+        start = true
+      } else if (!/\s/.test(c)) {
+        if (start && c === '"') quoted = true
+        start = false
+      }
+    }
+    return separators.find(d => found.has(d))
+  }
+
   // Preserve commas, doubled quotes and line breaks inside quoted fields.
   function records(text, delimiter) {
     const rows = []
@@ -48,10 +71,21 @@
     return rows
   }
 
-  // Anki HTML stays inert. Decode entities once, without loading external media.
+  // Anki HTML stays inert. Keep ruby base text and join adjacent inline runs.
   function plain(value) {
     const entities = {amp:'&', lt:'<', gt:'>', quot:'"', apos:"'", nbsp:' '}
-    return value.replace(/<[^>]*>|\[sound:[^\]]*\]/gi, ' ')
+    const tags = /<!--[\s\S]*?-->|<\/?([a-z][\w:-]*)\b(?:"[^"]*"|'[^']*'|[^'">])*>|\[sound:[^\]]*\]/gi
+    let text = '', offset = 0, annotation = false
+    for (const match of value.matchAll(tags)) {
+      const name = match[1]?.toLowerCase()
+      if (!annotation) text += value.slice(offset, match.index)
+      if (name === 'rt' || name === 'rp' || name === 'rtc') annotation = !match[0].startsWith('</')
+      else if (name === 'ruby') annotation = false
+      else if (!annotation && /^(br|p|div|li|hr|tr|td)$/.test(name)) text += ' '
+      offset = match.index + match[0].length
+    }
+    if (!annotation) text += value.slice(offset)
+    return text
       .replace(/&(#x[\da-f]+|#\d+|\w+);/gi, (token, name) => {
         if (name.startsWith('#')) {
           const n = Number(name.slice(1).replace(/^x/i, '0x'))
@@ -64,8 +98,12 @@
   function columns(rows, reverse) {
     if (!rows.length) return []
     const header = rows[0].map(norm)
-    const ja = header.findIndex(v => /^(ja|jp|japanese|kanji|kana|日本語|漢字|単語|expression|front|word)$/.test(v))
-    const en = header.findIndex(v => /^(en|english|meaning|translation|英語|意味|back|definition)$/.test(v))
+    const japaneseColumn = header.findIndex(v => /^(ja|jp|japanese|日本語)$/.test(v))
+    const englishColumn = header.findIndex(v => /^(en|english|英語)$/.test(v))
+    const ja = japaneseColumn >= 0 ? japaneseColumn
+      : header.findIndex(v => /^(kanji|kana|漢字|単語|expression|front|word)$/.test(v))
+    const en = englishColumn >= 0 ? englishColumn
+      : header.findIndex(v => /^(meaning|translation|意味|back|definition)$/.test(v))
     const named = ja >= 0 && en >= 0
     const a = named ? ja : 0
     const b = named ? en : 1
@@ -117,7 +155,7 @@
     if (format === 'words' || format === 'sentences') return passage(text, format === 'words')
     const sample = text.split('\n').find(line => line.trim()) || ''
     const delimiters = {tsv:'\t', csv:',', semi:';', wide:'，'}
-    const delimiter = delimiters[format] || separator || ['\t', ',', '，', ';'].find(d => sample.includes(d))
+    const delimiter = delimiters[format] || separator || detectSeparator(text)
     if (format === 'auto' && !separator && !sample.includes('\t') && /[。！？]/.test(sample)
         && !/[,，;]\s*["a-zA-Z]/.test(sample)) return passage(text, false)
     let rows = delimiter ? records(text, delimiter) : text.split('\n').filter(line => line.trim()).map(line => {
@@ -220,7 +258,9 @@
     const sheet = Array.from(links.querySelectorAll('Relationship')).find(r => r.getAttribute('Id') === id)
     const target = sheet?.getAttribute('Target') || ''
     if (!/^(?:\/xl\/)?worksheets\/[\w.-]+\.xml$/.test(target)) throw Error('Use a workbook with a worksheet first.')
-    const strings = cell => Array.from(cell.querySelectorAll('t'), t => t.textContent).join('')
+    // Excel stores phonetic guides in rPh runs next to the written form.
+    const strings = cell => Array.from(cell.querySelectorAll('t'), t =>
+      t.parentElement.localName === 'rPh' ? '' : t.textContent).join('')
     const shared = entries.has('xl/sharedStrings.xml')
       ? Array.from((await xml('xl/sharedStrings.xml')).querySelectorAll('si'), strings) : []
     const doc = await xml(target.startsWith('/') ? target.slice(1) : 'xl/' + target)
@@ -743,6 +783,7 @@
       if (!file) return
       start()
       error.textContent = ''
+      sourceError.textContent = ''
       status.textContent = 'Reading file…'
       lock(true)
       try {

@@ -16,6 +16,14 @@
   const elapsed = value => Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0
   const pick = (options, value) => options.includes(value) ? value : options[0]
 
+  function spelling(event) {
+    let word = event.word
+    if (!Array.isArray(word) && typeof event.key === 'string' && event.key.startsWith('[')) {
+      try { word = JSON.parse(event.key) } catch { /* Unrecognized legacy key. */ }
+    }
+    return Array.isArray(word) ? normalize(word[0]) : ''
+  }
+
   // save() may append the pending objects before or after taking its snapshot.
   function capture(data, log, batch = []) {
     const research = data.research
@@ -34,17 +42,31 @@
       }
       research.courseIndex = events.length
     }
+    // Previews and skill checks save independently of the vocabulary batch.
+    // Track exposure even when optional context annotations are off.
+    function contact(event) {
+      if (!Number.isFinite(event.at)) return
+      const ja = spelling(event)
+      for (const trial of research.trials || []) {
+        if (trial.stopped || event.at < trial.start || event.at >= trial.end) continue
+        const item = trial.items.find(i => i.ja === ja)
+        if (item && !item.test) item.contacts++
+      }
+    }
+    if (research.trials?.length) {
+      for (const [cursor, events] of [['previewIndex', data.previews], ['abilityIndex', data.abilities?.events]]) {
+        if (!events) continue
+        for (let i = research[cursor] ?? 0; i < events.length; i++) contact(events[i])
+        research[cursor] = events.length
+      }
+    }
     if (!batch?.length) return
     const start = log[log.length - 1] === batch[batch.length - 1] ? log.length - batch.length : log.length
     if (research.batchEnd >= start + batch.length) return
     research.batchEnd = start + batch.length
     for (const [offset, event] of batch.entries()) {
       if (!event) continue
-      for (const trial of research.trials || []) {
-        if (trial.stopped || event.at < trial.start || event.at >= trial.end) continue
-        const item = trial.items.find(i => i.ja === normalize(event.word?.[0]))
-        if (item && !item.test) item.contacts++
-      }
+      contact(event)
       if (research.enabled !== true) continue
       const actions = research.actions ??= []
       const index = start + offset
@@ -75,18 +97,11 @@
     }
     for (const list of data.lists || []) list.words?.forEach(exclude)
     for (const words of Object.values(data.plans || {})) words.forEach(exclude)
-    function excludeKey(key) {
-      if (typeof key === 'string' && key.startsWith('[')) {
-        try { exclude(JSON.parse(key)) } catch { /* Unrecognized legacy key. */ }
-      }
-    }
-    for (const event of log) {
-      if (event.word) exclude(event.word)
-      else excludeKey(event.key)
-    }
-    for (const event of data.previews || []) excludeKey(event.key)
+    for (const event of log) used.add(spelling(event))
+    for (const event of data.previews || []) used.add(spelling(event))
+    for (const event of data.abilities?.events || []) used.add(spelling(event))
     for (const session of data.sessions || []) {
-      for (const item of session.trial?.items || []) excludeKey(item.key)
+      for (const item of session.trial?.items || []) used.add(spelling(item))
     }
     data.run?.words?.forEach(exclude)
     for (const trial of data.research?.trials || []) {

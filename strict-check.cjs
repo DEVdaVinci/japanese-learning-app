@@ -92,7 +92,11 @@ async function roundTrip(page,t) {
   const restore = dest.locator('[data-do=restore]')
   assert(await restore.isDisabled())
   await dest.getByRole('checkbox',{name:/Replace my current profile/}).check()
-  await Promise.all([target.waitForEvent('load'), restore.click()])
+  // Wait for the new profile to open, not an unrelated load in the old document.
+  await target.evaluate(()=>window.beforeProfileTransfer=true)
+  await restore.click()
+  await target.waitForFunction(()=>!window.beforeProfileTransfer&&ready&&data.prefs.strictLegacy===true,
+    undefined,{timeout:30000})
   await target.locator('[data-act=start]').waitFor()
   const restored = await target.evaluate(()=>({
     strict:data.prefs.strictLegacy, summary:data.sessions[0].summary, practice:JSON.stringify(log),

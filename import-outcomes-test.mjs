@@ -7,8 +7,8 @@ import {createRequire} from 'node:module'
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
 const source = read('./import-outcomes.js')
 const sandbox = {window:{}}
-vm.runInNewContext(source, sandbox)
-const {add} = sandbox.window.ImportOutcomes
+vm.runInNewContext(source.replace('{open, add, enabled}', '{open, add, enabled, history, totals, compare}'), sandbox)
+const {add, history, totals, compare} = sandbox.window.ImportOutcomes
 const data = {}
 const sample = {method:'photo', outcome:'completed', seconds:12, correctionSeconds:3, count:4}
 for (const invalid of [{method:'private'}, {outcome:'private'}, {count:1}, {count:Infinity},
@@ -30,6 +30,25 @@ for (let i = 0; i < 51; i++) {
 assert.equal(data.importOutcomes.observations.length, 50)
 assert.equal(data.importOutcomes.observations[0].seconds, 4)
 console.log('Import timing validation, retention, privacy and opt-out passed.')
+
+const attempts = history({importOutcomes:{observations:[
+  {...sample, method:'manual', seconds:24, correctionSeconds:0},
+  sample,
+  {...sample, outcome:'abandoned', count:40, seconds:20, correctionSeconds:10},
+  {...sample, outcome:'unknown', seconds:600},
+  {...sample, method:'mixed', outcome:'abandoned', seconds:600}
+]}})
+const manual = totals(attempts, 'manual')
+const photo = totals(attempts, 'photo')
+assert.equal(photo.words, 4)
+assert.equal(photo.correction, 0.75)
+assert.equal(photo.unsavedSeconds, 20)
+assert.equal(photo.allPerWord, 8)
+assert.match(compare(manual, photo), /3\.0 s less.*Including unsaved attempts.*2\.0 s more/)
+const unsaved = totals(attempts.filter(row => row.outcome === 'abandoned'), 'photo')
+assert.equal(unsaved.allPerWord, null)
+assert.match(compare(manual, unsaved), /Save a photo list/)
+console.log('Saved-list timing and total time including unsaved attempts passed.')
 
 async function mobile() {
   const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
@@ -117,6 +136,7 @@ async function mobile() {
       time += 50000
       get('close').click()
       check(rows()[3].method === 'photo' && rows()[3].outcome === 'abandoned', 'Closed photo')
+      check(rows()[3].seconds === 50 && rows()[3].count === 0, 'Time lost on close before preview')
       Imports.open(options)
       method('manual')
       get('copy-context').click()
@@ -142,13 +162,19 @@ async function mobile() {
       ImportOutcomes.add(data, {method:'manual', count:4, seconds:20, correctionSeconds:0, outcome:'completed'})
       document.querySelector('body > button').focus()
       const report = ImportOutcomes.open({data,save})
-      check(report.querySelector('[role=status]').textContent.includes('2.0 s less'), 'Weighted difference')
-      const values = [...report.querySelectorAll('tbody tr')].map(row => [...row.cells].slice(1).map(c => c.textContent).join('/'))
-      check(values.join() === '2/1,0/1,6/2,6.0/4.0,0.0/1.5', 'Totals: ' + values)
+      const status = () => report.querySelector('[role=status]').textContent
+      check(status().includes('2.0 s less') && status().includes('23.0 s more'), 'Unsaved effort missing')
+      const values = () => [...report.querySelectorAll('tbody tr')].map(row => [...row.cells].slice(1).map(c => c.textContent).join('/'))
+      check(values().join() === '2/1,0/1,6/2,6.0/4.0,0.0/1.5,—/50.0,6.0/29.0', 'Totals: ' + values())
+      check(report.scrollWidth <= report.clientWidth, 'Comparison overflow')
       const setting = report.querySelector('select')
       setting.value = 'Quiet'
       setting.onchange()
-      check(report.querySelector('[role=status]').textContent.includes('4.0 s less'), 'Setting comparison')
+      check(status().includes('4.0 s less') && !status().includes('Including unsaved'), 'Setting comparison')
+      check(values().at(-1) === '8.0/4.0', 'Unsaved time crossed settings')
+      setting.value = 'Unspecified'
+      setting.onchange()
+      check(status().includes('Save a photo list') && values().at(-1) === '5.0/—', 'Compared without saved words')
       const toggle = report.querySelector('input')
       toggle.checked = false
       await toggle.onchange()

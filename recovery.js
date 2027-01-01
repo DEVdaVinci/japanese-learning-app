@@ -27,11 +27,17 @@
   const date = x => /^\d{4}-\d\d-\d\d$/.test(x) && Number.isFinite(Date.parse(x)) &&
     new Date(x).toISOString().slice(0, 10) === x
   const safeLabel = x => text(x) && !/[<>&"']/.test(x)
+  const flags = (value, keys) => keys.every(k => value[k] == null || typeof value[k] === 'boolean')
   const audio = p => object(p) && ['ja', 'en'].includes(p.lang) && time(p.at)
+  const playback = p => object(p) && ['ja', 'en'].includes(p.lang) && time(p.requestedAt) &&
+    text(p.word) && flags(p, ['automatic']) && ['device speech', 'recording'].includes(p.source) &&
+    ['requested', 'started', 'interrupted', 'completed', 'failed'].includes(p.status) &&
+    (p.startedAt == null || time(p.startedAt)) && (p.endedAt == null || time(p.endedAt))
   const step = t => object(t) && modes.includes(t.mode) && cues.includes(t.cue) && integer(t.count, 1, 99)
   const prefs = p => object(p) && array(p.first, step, 1) && array(p.fix, step, 1) &&
     integer(p.goal, 1, 30) && integer(p.budget, 1, 240) &&
-    ['auto', 'guided', 'speak', 'boundary'].every(k => typeof p[k] === 'boolean')
+    ['auto', 'guided', 'speak', 'boundary'].every(k => typeof p[k] === 'boolean') &&
+    flags(p, ['strictLegacy'])
 
   class RecoveryError extends Error {}
   function check(ok, message = invalid) {
@@ -140,9 +146,24 @@
     return array(c.events, courseEvent) &&
       array(c.completed, text) && array(c.overrides, text) && object(c.ratings) &&
       (p.script == null || answerModes.includes(p.script)) &&
+      (p.order == null || ['book', 'kana'].includes(p.order)) &&
+      (p.policy == null || ['adaptive', 'uniform', 'manual'].includes(p.policy)) &&
+      (p.source == null || ['native', 'device', 'clips'].includes(p.source)) &&
+      (p.listen == null || ['all', 'recorded'].includes(p.listen)) &&
+      flags(p, ['typing', 'writing', 'mix', 'feedback']) &&
       integer(p.threshold, 50, 100) && integer(p.interval, 1, 365) &&
       integer(p.maxDays, 1, 730) && integer(p.retries, 0, 5) &&
       courseSession(c.session) && courseSession(c.assessment)
+  }
+  // Research.capture runs before each save, even when annotation is off.
+  // The cursors can exceed the restored log length after a reset or transfer.
+  function research(r) {
+    return object(r) && flags(r, ['enabled']) &&
+      ['courseIndex', 'previewIndex', 'abilityIndex', 'batchEnd'].every(k => r[k] == null || integer(r[k])) &&
+      (r.actions == null || array(r.actions, a => object(a) && integer(a.index))) &&
+      (r.trials == null || array(r.trials, t => object(t) && time(t.start) && time(t.end) &&
+        array(t.items, item => object(item) && text(item.ja) && text(item.en) && integer(item.contacts), 1) &&
+        [t.order, t.reviewOrder, t.testOrder].every(order => array(order, index(t.items)))))
   }
   function validate(local, practice) {
     inspect(local)
@@ -152,6 +173,8 @@
       index(local.lists)(local.selected) && integer(local.count, 1, local.lists[local.selected].words.length) &&
       prefs(local.prefs) && object(local.plans) && Object.entries(local.plans).every(([d, w]) => date(d) && words(w)) &&
       array(local.previews, p => audio(p) && text(p.key)) &&
+      (local.playbackLog == null || array(local.playbackLog, playback)) &&
+      (local.research == null || research(local.research)) &&
       array(local.sessions, s => object(s) && session(s, s.count) && time(s.at) && duration(s.ms)) &&
       (local.course == null || course(local.course)) && (local.run === null || run(local.run)) && array(practice, event))
   }
@@ -167,12 +190,40 @@
     const hash = await window.crypto.subtle.digest('SHA-256', bytes(encode(value)))
     return Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2, '0')).join('')
   }
+  // Older saves can contain a non-boolean switch. Normalize only the transfer
+  // copy, after checking the original file checksum on import. Never coerce
+  // truthy values into permission to log future research annotations.
+  function normalizeConsent(local) {
+    if (!object(local?.research) || typeof local.research.enabled === 'boolean') return local
+    return {...local, research: {...local.research, enabled: false}}
+  }
   async function backup(local, practice) {
+    local = normalizeConsent(local)
     validate(local, practice)
     const body = {format: 'jla-study', version: 1, createdAt: Date.now(), local, practice}
     const file = encode({...body, sha256: await digest(body)})
     bytes(file)
     return file
+  }
+  // study.js records one object in three places. JSON loses that shared
+  // identity, so a retry or self-check after restore would edit only the
+  // displayed grade and make the next backup fail courseSession validation.
+  function reconnectFeedback(course) {
+    if (!course) return
+    const linked = new Set()
+    for (const session of [course.session, course.assessment]) {
+      if (!session?.grade) continue
+      const grade = session.grade
+      const value = encode(grade)
+      const event = course.events.findLast(e => e.key === grade.key && e.at === grade.at &&
+        !linked.has(e) && encode(e) === value)
+      // Never merge distinct attempts or manufacture a missing history row.
+      if (event) {
+        linked.add(event)
+        session.grade = event
+      }
+      session.results[session.pos] = session.grade
+    }
   }
   async function parse(file) {
     bytes(file)
@@ -185,7 +236,9 @@
     check(time(body.createdAt) && Object.keys(payload).length === 5 && string(sha256))
     inspect(payload)
     check(sha256 === await digest(payload), 'Checksum mismatch. The backup may be incomplete or damaged.')
+    body.local = normalizeConsent(body.local)
     validate(body.local, body.practice)
+    reconnectFeedback(body.local.course)
     return body
   }
 
@@ -193,6 +246,7 @@
   const previousKey = 'recovery.previous'
   const savedKey = 'recovery.saved'
   const lastKey = 'recovery.last'
+  const damagedKey = 'recovery.damaged'
 
   // All reads belong to the same snapshot. A writer rechecks both stores under
   // the write lock. Do no asynchronous hashing or file work inside the transaction.
@@ -210,17 +264,32 @@
       const previous = state.get(previousKey)
       const saved = state.get(savedKey)
       const last = state.get(lastKey)
+      const damaged = state.get(damagedKey)
       const events = practice.getAll()
       events.onsuccess = () => {
         try {
           result = visit({local: local.result, practice: events.result, pending: pending.result,
-            previous: previous.result, saved: saved.result, last: last.result}, state, practice)
+            previous: previous.result, saved: saved.result, last: last.result, damaged: damaged.result}, state, practice)
         } catch (error) {
           failure = error
           tx.abort()
         }
       }
     })
+  }
+  // A failed boot may already have mutated the in-memory copy. Never use it
+  // as a rollback target, render it as HTML, or require it to pass validation.
+  async function startupSnapshot(db) {
+    const stored = await access(db, 'readonly', current => current)
+    let previous
+    try { previous = await backup(stored.local, stored.practice) }
+    catch (error) {
+      if (!(error instanceof RecoveryError)) throw error
+    }
+    return {stored, startup: true, previous, local: previous ? stored.local : {}}
+  }
+  function archive(stored) {
+    return encode({format: 'jla-damaged', version: 1, local: stored.local, practice: stored.practice})
   }
 
   // Opening course tools initializes a profile before the first app save.
@@ -245,7 +314,8 @@
       check(encode(current.local) === encode(before.local) &&
         encode(current.practice) === encode(before.practice), stale)
       check(encode(current.pending) === encode(before.pending) &&
-        current.previous === before.previous && current.saved === before.saved,
+        current.previous === before.previous && current.saved === before.saved &&
+        current.damaged === before.damaged,
         'Another tab changed a backup or preview. Close and reopen recovery.')
       edit(state, practice)
     })
@@ -267,25 +337,28 @@
   }
 
   async function restore(db, source) {
-    const pending = source.stored.pending
+    const pending = source.startup ? source.preview : source.stored.pending
     check(pending && pending.base === source.base, stale)
     const {input, same, id} = await preview(source, pending.file)
     check(!same, 'This profile already matches the backup.')
-    const previous = await backup(source.local, source.stored.practice)
+    const previous = source.startup ? source.previous : await backup(source.local, source.stored.practice)
     // Only the destination owns its revision. Old tabs must fail the app's next save.
-    const revision = source.local.revision + 1
+    const current = source.startup ? source.stored.local?.revision : source.local.revision
+    const revision = source.startup && !integer(current, 0, Number.MAX_SAFE_INTEGER - 1)
+      ? Date.now() : current + 1
     check(integer(revision), 'This profile cannot advance its revision.')
     await change(db, source, (state, practice) => {
       practice.clear()
       for (const e of input.practice) practice.add(e)
       state.put({...input.local, revision}, 'local')
-      state.put(previous, previousKey)
+      if (previous) state.put(previous, previousKey)
+      else state.put(archive(source.stored), damagedKey)
       state.put({id, revision, at: Date.now()}, lastKey)
       state.delete(pendingKey)
     })
   }
 
-  function open(db, data, log) {
+  function open(db, data, log, startup = false) {
     if (document.getElementById('jla-recovery')) return
     const dialog = document.createElement('dialog')
     dialog.id = 'jla-recovery'
@@ -325,7 +398,7 @@
     const status = find('[role=status]')
     const close = find('[data-do=close]')
     let source, busy = false, committed = false, fileURL
-    const when = ms => new Date(ms).toLocaleString()
+    const when = ms => time(ms) ? new Date(ms).toLocaleString() : 'Unknown'
     const button = (action, label, style = 'secondary') =>
       `<button type="button" class="${style}" data-do="${action}">${label}</button>`
     function clearFile() {
@@ -369,7 +442,11 @@
 
     function home(focus = true) {
       const {stored, local} = source
-      show(`<div class="kicker">On this device</div>
+      const overview = startup ? `<h3>Recover your profile</h3>
+        <p>Preview a trusted backup before replacing your data. You can save the original study data
+          for repair. It may be damaged and contains private information in plain text.</p>
+        <div class="actions">${button('raw', 'Export original data')}</div>` :
+        `<div class="kicker">On this device</div>
         <h3>${local.sessions.length} sessions · ${stored.practice.length} contacts</h3>
         <p>${local.lists.length} lists · ${Object.keys(local.plans).length} planned days ·
           ${local.course?.events.length || 0} course attempts ·
@@ -382,7 +459,9 @@
           <div class="actions">${button('export', 'Export backup', 'primary')}
             ${button('save', stored.saved ? 'Update device backup' : 'Save device backup')}</div>
           <small>Clearing app data also removes backups kept on this device.</small>
-        </section>
+        </section>`
+      show(`${overview}
+        ${stored.damaged ? `<div class="actions">${button('archive', 'Export data from before startup recovery')}</div>` : ''}
         <h3>Restore a profile</h3>
         <p>Review a trusted backup before replacing anything. Up to 32 MiB.</p>
         <div class="actions">
@@ -396,19 +475,20 @@
         </details>`, focus)
     }
 
-    async function exportFile() {
-      const file = await backup(source.local, source.stored.practice)
+    async function exportFile(raw) {
+      const file = raw ?? await backup(source.local, source.stored.practice)
       show(`<h3>Keep your copy private</h3>
         <p>This file contains your study history in plain text. Save it somewhere you trust.</p>
         <div class="actions"><a class="primary">Download JSON</a></div>
         <p>If downloads are unavailable, select and copy the complete text to a private file.
-        Paste it into Restore on the other device.</p>
+        ${raw ? 'Keep this raw copy for repair. Restore accepts verified profile backups only.' :
+          'Paste it into Restore on the other device.'}</p>
         <label>Backup JSON<textarea readonly rows="4" spellcheck="false"></textarea></label>
         <div class="actions">${button('select', 'Select all text')}${button('home', 'Back')}</div>`)
       fileURL = URL.createObjectURL(new Blob([file], {type: 'application/json'}))
       const link = find('a')
       link.href = fileURL
-      link.download = 'jla-study-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json'
+      link.download = (raw ? 'jla-damaged-' : 'jla-study-') + new Date().toISOString().replace(/[:.]/g, '-') + '.json'
       find('textarea').value = file
     }
 
@@ -417,8 +497,9 @@
         local.sessions.length, practice.length, practice.length ? when(practice.at(-1).at) : '—',
         local.course?.events.length || 0, local.run || local.course?.session ? 'Yes' : 'No',
         local.course?.assessment ? 'Yes' : 'No']
-      const before = metrics(source.local, source.stored.practice)
       const after = metrics(input.local, input.practice)
+      const damaged = startup && !source.previous
+      const before = damaged ? after.map(() => 'Unknown') : metrics(source.local, source.stored.practice)
       const rows = ['Lists', 'Planned days', 'Sessions', 'Practice contacts', 'Last contact',
         'Course attempts', 'Paused lesson', 'Paused skill check']
       show(`<div class="kicker">Restore preview</div><h3>Compare profiles</h3>
@@ -431,8 +512,9 @@
           Research logging stays off unless both profiles have opted in.
           This replaces all local progress, settings and lists, including any paused lesson.
           Profiles cannot be merged.</p>
-        <p>We’ll keep one copy of the profile you replace, overwriting the previous rollback copy.
-          Closing now saves this preview for later.</p>
+        <p>${damaged ? 'We’ll keep the original data on this device for repair. This replaces any earlier damaged copy. Export it from Backup & restore.' :
+          'We’ll keep one copy of the profile you replace, overwriting the previous rollback copy.'}
+          ${startup ? 'Closing discards this preview.' : 'Closing now saves this preview for later.'}</p>
         <label class="choice"><input type="checkbox">Replace my current profile with this backup</label>
         <div class="actions"><button type="button" class="primary" data-do="restore" disabled>Restore and reload</button>
           ${button('discard', 'Discard preview')}</div>`)
@@ -442,12 +524,19 @@
       const result = await preview(source, file)
       if (result.same) return 'This backup already matches the profile on this device. Nothing changed.'
       const pending = {file, base: source.base}
-      await change(db, source, state => state.put(pending, pendingKey))
-      source.stored.pending = pending
+      if (startup) source.preview = pending
+      else {
+        await change(db, source, state => state.put(pending, pendingKey))
+        source.stored.pending = pending
+      }
       compare(result)
     }
 
     async function load() {
+      if (startup) {
+        source = await startupSnapshot(db)
+        return home(false)
+      }
       source = await snapshot(db, data, log)
       const {pending} = source.stored
       if (pending === undefined) return home(false)
@@ -463,6 +552,11 @@
 
     const actions = {
       home, export: exportFile,
+      raw: () => exportFile(archive(source.stored)),
+      archive: () => {
+        check(string(source.stored.damaged))
+        return exportFile(source.stored.damaged)
+      },
       paste: () => stage(find('textarea').value.trim()),
       saved: () => stage(source.stored.saved),
       previous: () => stage(source.stored.previous),
@@ -475,6 +569,11 @@
         return 'Device backup saved.'
       },
       discard: async () => {
+        if (startup) {
+          source.preview = undefined
+          home()
+          return 'Preview discarded. Your profile is unchanged.'
+        }
         await change(db, source, state => state.delete(pendingKey))
         source.stored.pending = undefined
         home()
@@ -482,11 +581,12 @@
       },
       restore: async () => {
         check(find('input[type=checkbox]').checked, 'Confirm replacement first.')
-        check(data.revision === source.local.revision, stale)
+        if (!startup) check(data.revision === source.local.revision, stale)
         await restore(db, source)
         committed = true
         close.textContent = 'Reload'
         show('<h3>Profile restored</h3><p>Reload to use the restored profile.</p>')
+        if (startup && location.hash === '#recover') history.replaceState(null, '', location.href.split('#')[0])
         window.location.reload()
       }
     }
@@ -524,5 +624,5 @@
     return perform(load)
   }
 
-  window.Recovery = Object.freeze({open})
+  window.Recovery = Object.freeze({open, openStartup: db => open(db, null, null, true)})
 })()

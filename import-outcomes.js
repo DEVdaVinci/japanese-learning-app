@@ -36,12 +36,16 @@
   function totals(rows, method) {
     const group = rows.filter(row => row.method === method)
     const saved = group.filter(row => row.outcome === 'completed')
-    const sum = field => saved.reduce((total, row) => total + row[field], 0)
-    const words = sum('count')
+    const closed = group.filter(row => row.outcome === 'abandoned')
+    const sum = (attempts, field) => attempts.reduce((total, row) => total + row[field], 0)
+    const words = sum(saved, 'count')
+    const seconds = sum(saved, 'seconds')
+    const unsavedSeconds = sum(closed, 'seconds')
     return {
-      closed:group.length - saved.length, saved:saved.length, words,
-      perWord:words ? sum('seconds') / words : null,
-      correction:words ? sum('correctionSeconds') / words : null
+      closed:closed.length, saved:saved.length, words, unsavedSeconds,
+      perWord:words ? seconds / words : null,
+      correction:words ? sum(saved, 'correctionSeconds') / words : null,
+      allPerWord:words ? (seconds + unsavedSeconds) / words : null
     }
   }
 
@@ -51,10 +55,13 @@
         manual.saved ? 'a photo list' : 'a manual list'
       return 'Save ' + missing + ' in this setting to compare time per word.'
     }
-    const difference = +(photo.perWord - manual.perWord).toFixed(1)
-    if (!difference) return 'Both methods took about the same time per saved word.'
-    return 'Photo took ' + Math.abs(difference).toFixed(1) + ' s ' +
-      (difference < 0 ? 'less' : 'more') + ' per saved word than manual entry.'
+    function difference(field) {
+      const delta = +(photo[field] - manual[field]).toFixed(1)
+      return !delta ? 'about the same time' : Math.abs(delta).toFixed(1) + ' s ' + (delta < 0 ? 'less' : 'more')
+    }
+    const saved = 'For saved lists, photo took ' + difference('perWord') + ' per word compared with manual entry.'
+    if (!manual.unsavedSeconds && !photo.unsavedSeconds) return saved
+    return saved + ' Including unsaved attempts, photo took ' + difference('allPerWord') + ' per saved word.'
   }
 
   let current
@@ -93,7 +100,7 @@
           <thead><tr><th scope="col">Method</th><th scope="col">Manual</th><th scope="col">Photo</th></tr></thead>
           <tbody></tbody>
         </table>
-        <p class="small">Times use totals divided by words in saved lists. Paste, file and mixed entries are excluded.</p>
+        <p class="small">The last row adds time spent on unsaved attempts before dividing by the number of words saved. Paste, file and mixed entries are excluded.</p>
         <details>
           <summary>How timing works</summary>
           <p>Enter vocabulary as usual. Manual entry provides your baseline. Timing starts when you select a method or begin entry and ends when you press Save or close. Visible pauses count. Time with the app hidden, including some photo selection, is excluded.</p>
@@ -127,8 +134,10 @@
       line('Saved lists', g => g.saved)
       line('Closed unsaved', g => g.closed)
       line('Words saved', g => g.words)
-      line('Seconds per word', g => g.perWord?.toFixed(1) ?? '—')
+      line('Saved lists (s/word)', g => g.perWord?.toFixed(1) ?? '—')
       line('Of which correcting', g => g.correction?.toFixed(1) ?? '—')
+      line('Unsaved time (s)', g => g.closed ? g.unsavedSeconds.toFixed(1) : '—')
+      line('All attempts (s/word)', g => g.allPerWord?.toFixed(1) ?? '—')
       toggle.checked = enabled(data)
       clear.disabled = !all.length
     }

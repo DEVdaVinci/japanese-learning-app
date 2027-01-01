@@ -94,7 +94,7 @@ async function exercise(browser, disputeRetry) {
     await answer(disputeRetry ? 'u' : 'a')
     const retry = (await state()).events.at(-1)
     assert.deepEqual([retry.key,retry.verdict,retry.assisted,retry.delayed,retry.due],
-      [miss.key,disputeRetry ? 'incorrect' : 'correct',true,false,retryTime+day])
+      [miss.key,disputeRetry ? 'incorrect' : 'correct',true,false,miss.due])
     assert.equal(await button('retry').count(), 0)
     if (disputeRetry) await go('dispute')
     await go('next')
@@ -103,7 +103,9 @@ async function exercise(browser, disputeRetry) {
     const reading = page.locator('.line').filter({has:page.getByText('kana reading',{exact:true})})
     // First miss is the sole independent result. The skip and assisted retry count separately.
     assert.equal(await reading.locator('span').innerText(), '0/1 · 0/0 · 0 · 2')
-    const due = disputeRetry ? miss.due : retry.due
+    // Relearning with feedback must not postpone the first unaided verification.
+    assert.equal(miss.due,epoch+day)
+    const due = miss.due
     await open(due)
     const profile = await state()
     const history = profile.events.filter(e => e.key === miss.key)

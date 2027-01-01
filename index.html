@@ -1027,7 +1027,29 @@ function listenButtons(word,language='both',conceal=false){
     ${language==='ja'?'':make('en','English')}
     <small role="status"></small></div>`
 }
+// Only confirmed playback changes study history. Diagnostic entries are bounded
+// and never include recordings or private study text beyond the word identity.
+let wordAudio=null
+function changePlayback(id,status,source){
+  const live=wordAudio
+  if(id!==playId||!live||live.id!==id)return
+  const entry=live.entry
+  if(status==='completed'&&!entry.startedAt)status='failed'
+  const at=Date.now()
+  if(status==='started'){
+    if(entry.startedAt)return
+    entry.startedAt=at
+    entry.source=source
+    live.contact(at)
+  }else{
+    entry.endedAt=at
+    wordAudio=null
+  }
+  entry.status=status
+  if(ready)save()
+}
 function stopAudio(){
+  changePlayback(playId,'interrupted')
   playId++
   if(activeClip){
     activeClip.onerror=null
@@ -1039,6 +1061,7 @@ function stopAudio(){
 }
 function voiceError(id){
   if(id!==playId)return
+  changePlayback(id,'failed')
   if(screen==='course')window.Study?.playbackError()
   const el=app.querySelector('[data-playing] small')
   if(el)el.textContent='Install or enable a voice for this language in text-to-speech settings, then try again.'
@@ -1056,6 +1079,8 @@ function readAloud(value,lang,id){
   const preferred=voices.find(v=>v.localService)
   if(preferred)utterance.voice=preferred
   else return voiceError(id)
+  utterance.onstart=()=>changePlayback(id,'started','device speech')
+  utterance.onend=()=>changePlayback(id,'completed')
   utterance.onerror=()=>voiceError(id)
   speechSynthesis.speak(utterance)
 }
@@ -1065,20 +1090,25 @@ function playWord(control,automatic=false){
   const id=playId
   const word=shownWords[Number(control.dataset.audio)]
   const lang=control.dataset.language
-  if(data.run){
-    charge()
-    ;(data.run.plays??=[]).push({lang,at:Date.now(),automatic,word:wordKey(word)})
-  }else if(screen==='listen'){
-    const key=wordKey(word),at=Date.now()
-    const prior=historyIndex.lookup(key)
-    const assigned=!prior&&data.sessions.find(s=>s.trial?.items.some(item=>item.key===key))
-    if(prior||assigned){
-      pending.push({at,key,word,kind:'listening',ms:0,method:prior?.method??assigned.method,repeated:true,plays:[{lang,at}]})
-    }else{
-      data.previews.push({at,key,lang})
+  const run=data.run,key=wordKey(word)
+  const entry={requestedAt:Date.now(),lang,automatic,word:key,status:'requested',source:'device speech'}
+  const recent=data.playbackLog??=[]
+  recent.push(entry)
+  if(recent.length>500)recent.splice(0,recent.length-500)
+  if(run)charge()
+  wordAudio={id,entry,contact(at){
+    const exposure={lang,at,automatic,word:key,source:entry.source}
+    if(run&&data.run===run){
+      ;(run.plays??=[]).push(exposure)
+    }else if(!run&&screen==='listen'){
+      const prior=historyIndex.lookup(key)
+      const assigned=!prior&&data.sessions.find(s=>s.trial?.items.some(item=>item.key===key))
+      if(prior||assigned){
+        pending.push({at,key,word,kind:'listening',ms:0,method:prior?.method??assigned.method,repeated:true,plays:[exposure]})
+      }else data.previews.push({at,key,lang})
     }
-    save()
-  }
+  }}
+  save()
   const previous=app.querySelector('[data-playing]')
   if(previous){
     delete previous.dataset.playing
@@ -1091,10 +1121,13 @@ function playWord(control,automatic=false){
   if(lang==='ja' && nativeReadings.has(ja)){
     const filename=nativeReadings.get(ja)
     const source=window.LessonSpeech?window.LessonSpeech.clip(filename):'audio/'+filename+'.mp3'
+    entry.source='recording'
     const fallback=()=>{
       if(id!==playId || !activeClip)return
       activeClip.onerror=null
       activeClip=null
+      if(entry.startedAt)return voiceError(id)
+      entry.source='device speech'
       box.querySelector('small').textContent='Recording unavailable. Trying the device voice.'
       readAloud(ja,lang,id)
     }
@@ -1102,7 +1135,11 @@ function playWord(control,automatic=false){
     if(!source)return fallback()
     activeClip.onerror=fallback
     activeClip.src=source
-    activeClip.play().catch(fallback)
+    const clip=activeClip
+    clip.onended=()=>{if(activeClip===clip)changePlayback(id,'completed')}
+    clip.play().then(()=>{
+      if(activeClip===clip)changePlayback(id,'started','recording')
+    }).catch(()=>{if(activeClip===clip)fallback()})
   }else readAloud(lang==='ja'?pronunciation:en.replaceAll('’',"'"),lang,id)
 }
 function listenList(){
@@ -1114,7 +1151,7 @@ function listenList(){
     <section class="card">${selected.words.map(([ja,en])=>`<div class="listenrow">
       <div><strong lang="ja">${escapeText(ja)}</strong><br>${escapeText(en)}</div>
       ${listenButtons([ja,en])}</div>`).join('')}</section>
-    <p>Audio requests are recorded. Listening to a studied word postpones its next check by at least 24 hours from now.</p>
+    <p>Only playback that starts counts as exposure. Listening to a studied word postpones its next check by at least 24 hours from now.</p>
     ${button('library','← Library','secondary')}`
 }
 
@@ -1642,28 +1679,44 @@ function openStorage(){
     const events=tx.objectStore('practice').getAll()
     tx.onabort=()=>fail(tx.error)
     tx.oncomplete=()=>{
-      if(saved.result) data=saved.result
-      data.prefs??=defaults()
-      data.plans??={}
-      data.previews??=[]
-      installLessons(data)
-      if(!saved.result){
-        data.selected=1
-        data.count=data.lists[1].words.length
+      try{
+        if(window.StartupRecovery?.requested())return StartupRecovery.open(db)
+        if(saved.result) data=saved.result
+        data.prefs??=defaults()
+        data.plans??={}
+        data.previews??=[]
+        if(!Array.isArray(data.playbackLog))data.playbackLog=[]
+        let interrupted=false
+        for(const entry of data.playbackLog){
+          if(entry&&['requested','started'].includes(entry.status)){
+            interrupted=true
+            entry.status='interrupted'
+            entry.reason='App restarted before playback finished'
+          }
+        }
+        installLessons(data)
+        if(!saved.result){
+          data.selected=1
+          data.count=data.lists[1].words.length
+        }
+        log=events.result
+        historyIndex=practiceIndex(log)
+        records=historyIndex.records
+        if(data.run){
+          screen='paused'
+          data.run.breaks??=[]
+          data.run.pausedAt??=data.run.savedAt||Date.now()
+          data.run.reason??='Closed'
+          lesson=data.run.words
+        }
+        ready=true
+        if(data.course?.session)data.course.session.active=0
+        if(interrupted)save()
+        render(false)
+      }catch(error){
+        fail(error)
+        window.StartupRecovery?.open(db,error)
       }
-      log=events.result
-      historyIndex=practiceIndex(log)
-      records=historyIndex.records
-      if(data.run){
-        screen='paused'
-        data.run.breaks??=[]
-        data.run.pausedAt??=data.run.savedAt||Date.now()
-        data.run.reason??='Closed'
-        lesson=data.run.words
-      }
-      ready=true
-      if(data.course?.session)data.course.session.active=0
-      render(false)
     }
   }
 }
@@ -2187,7 +2240,7 @@ function wordView(){
     return `<div class="word"><span>${i+1}. ${tasks[activity]}<small>${date(event.at)} · ${event.method}</small>
       ${event.confusedWith?`<small>Matched · ${escapeText(event.confusedWith)}</small>`:''}
       ${event.guesses?.length?`<small>Heard · ${event.guesses.map(g=>escapeText(g.text)+(g.score==null?'':' ('+Math.round(100*g.score)+'%)')).join(' / ')}</small>`:''}
-      ${event.plays?.length?`<small>Audio requests · ${event.plays.map(p=>p.lang+' '+date(p.at)).join(', ')}</small>`:''}</span>
+      ${event.plays?.length?`<small>Playback contacts · ${event.plays.map(p=>p.lang+' '+date(p.at)).join(', ')}</small>`:''}</span>
       <span>${info.join(' · ')}<small>${duration(event.ms)}${i?' · '+describeGap(event.at-r.events[i-1].at)+' since prior contact':''}</small></span></div>`
   }).reverse().join('')
   return `<section class="focus">${button('progress','← All words')}
@@ -2224,7 +2277,7 @@ function render(focus=true){
                correction,summary,paused}
   const screenBody=pages[screen]()
   app.innerHTML=topBar()+`<main class="${data.run?'focus':''}">${screenBody}</main>
-    <footer><span>Saved on this device</span><span>Japanese Learning App · 0.5.0</span></footer>`
+    <footer><span>Saved on this device</span><span>Japanese Learning App · 0.5.1</span></footer>`
   if(screen==='course')Study.bind()
   if(focus){
     const h=app.querySelector('h1')
@@ -2477,6 +2530,7 @@ app.textContent='Opening your study history…'
 <script src="course.js"></script>
 <script src="kana.js"></script>
 <script src="recovery.js"></script>
+<script src="startup-recover.js"></script>
 <script src="import-outcomes.js"></script>
 <script src="imports.js"></script>
 <script src="voice.js"></script>
@@ -2494,6 +2548,7 @@ app.textContent='Opening your study history…'
 <script src="legacy-grade.js"></script>
 <script src="field-review.js"></script>
 <script src="answer-repairs.js"></script>
+<script src="testout.js"></script>
 <script src="study.js"></script>
 <script src="install.js"></script>
 <script>openStorage()</script>

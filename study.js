@@ -155,7 +155,19 @@
       card('<h2>Kana coverage</h2>'+readiness().stats.map(t=>'<details><summary>'+t.title+' · '+t.answers.length+' of '+t.group.length+' checked</summary>'+
         t.group.map(q=>{const item=seen.get(q.key);return esc(q.audio||q.answers[0])+' · '+(!item?'untested':item.verdict!=='correct'?'review':item.delayed?'verified later':'correct once')}).join('　')+'</details>').join(''))+
       (window.Followup?.view(s,questions())||'')+
-      card('<h2>Recent activity</h2>'+events.slice(-35).reverse().map(e=>'<details><summary>'+esc(e.skill)+' · '+esc(e.verdict)+' · '+date(e.at)+'</summary><p>'+esc(e.reason)+' '+esc(e.rationale||'')+'</p><small>'+esc(e.source)+' · '+esc(e.inputMode)+' · '+duration(e.ms)+(e.due?' · Next '+date(e.due):'')+'</small></details>').join(''))
+      card('<h2>Recent activity</h2>'+events.slice(-35).reverse().map(activityDetail).join(''))
+  }
+  function activityDetail(e){
+    const section=(title,value)=>value?'<p><b>'+esc(title)+'</b> '+esc(String(value))+'</p>':''
+    const original=e.original?section('Original grade',e.original)+section('Initial explanation',e.originalReason)+section('Initial schedule',e.originalRationale):''
+    const rating=e.selfChecked?section('Personal rating',e.rating):''
+    const key=Array.isArray(e.reference)?e.reference.join(' / '):''
+    const support=e.assisted?'Assisted practice':e.original?'Disputed attempt':!e.verified?'Ungraded practice':'Independent attempt'
+    return '<details><summary>'+esc(e.skill)+' · '+esc(e.verdict)+' · '+date(e.at)+'</summary>'+
+      section('Prompt',e.prompt)+section('Your response',e.input)+section('Reference',key)+original+rating+
+      section('Feedback',e.reason)+section('Explanation',e.explanation)+section('Next practice',e.rationale)+
+      '<small>'+support+' · '+esc(e.source)+' · '+esc(e.inputMode)+' · '+duration(e.ms)+
+      (e.due?' · Next '+date(e.due):'')+'</small></details>'
   }
   function activities(){
     const n=nextUnit(),count=due().length
@@ -213,11 +225,20 @@
   }
   let deviceStart=null
   function speechStarted(id){
-    if(id===playId)deviceStart?.()
+    if(id!==playId)return
+    changePlayback(id,'started','device speech')
+    deviceStart?.()
+  }
+  function speechEnded(id){
+    changePlayback(id,'completed')
   }
   function played(){
     const node=document.getElementById('soundNote')
     const run=state().session
+    if(run&&current()?.skill==='listening'&&!run.grade&&!run.text&&run.plays&&run.source){
+      if(node)node.textContent='Replay unavailable. Your earlier playback still counts.'
+      return
+    }
     if(run&&current()?.skill==='listening'&&!run.grade&&!run.text){run.source='';save()}
     if(node)node.textContent='Playback unavailable. Choose “Read instead” to practise without a listening score.'
   }
@@ -228,7 +249,7 @@
     const s=state()
     const clip=nativeReadings.get(text)
     const packaged=Object.hasOwn(window.CourseAudio||{},text) ? window.CourseAudio[text] : null
-    const local=window.speechSynthesis?.getVoices().find(v=>v.localService&&v.lang.toLowerCase().startsWith('ja'))
+    const local=window.LessonSpeech||window.speechSynthesis?.getVoices().find(v=>v.localService&&v.lang.toLowerCase().startsWith('ja'))
     const node=document.getElementById('soundNote')
     const session=s.session
     const prompt=current()
@@ -278,6 +299,8 @@
     const s=state().session,q=current()
     if(!q)return home()
     const info=s.grade, oral=q.skill==='speaking', spelling=q.skill==='kana spelling'
+    const independent=s.kind==='Test out'||s.kind==='Placement'
+    const defer=independent&&s.pos+1<s.queue.length
     const useChoice=!!q.choices||spelling&&s.mode==='avoid'
     const audio=q.skill==='listening'
     const bank=q.choices||(useChoice?s.alternatives:[])
@@ -290,16 +313,21 @@
         ${!english?modeMenu:''}${!english&&s.mode==='board'?Kana.keyboard(s.script||script)+act('switchScript','Switch script'):''}
         ${!english&&s.mode==='roman'?'<small>Convert to kana and review the resulting spelling before checking.</small>'+act('convert','Convert to kana'):''}
         <div class="actions">${act('check','Check answer','primary')}${act('model','Compare instead')}</div>`
-    const result=info?`<div class="chart" role="status"><h2 class="${info.verdict==='correct'?'checked':info.verdict==='incorrect'?'incorrect':''}">${esc(info.close?'Close · incorrect':info.verdict==='unverified'?'Compare your response':info.verdict==='skipped'?'Skipped':info.verdict==='correct'?'Correct':'Incorrect')}</h2>
+    const result=info&&defer?`<div class="chart" role="status">
+      <h2>Response saved</h2>
+      <p>Review your answers together at the end. Earlier explanations can give away a later answer.</p>
+      <div class="actions">${act('next','Continue','primary')}${info.verified?act('dispute','Flag this grade'):''}</div></div>`:info?`<div class="chart" role="status"><h2 class="${info.verdict==='correct'?'checked':info.verdict==='incorrect'?'incorrect':''}">${esc(info.close?'Close · incorrect':info.verdict==='unverified'?'Compare your response':info.verdict==='skipped'?'Skipped':info.verdict==='correct'?'Correct':'Incorrect')}</h2>
+        ${info.original?'<p>Original grade · '+esc(info.original)+' · '+esc(info.originalReason||'')+'</p>':''}
+        ${info.selfChecked?'<p>Personal rating · '+esc(info.rating)+'</p>':''}
         ${info.input?'<p>Your response · '+esc(info.input)+'</p>':''}
         ${state().settings.feedback===false?'<details><summary>Show explanation and reference</summary>':''}
         <small>Reference</small><strong>${esc(q.answers.join(' / '))}</strong>
         <p>${esc(info.reason)} ${esc(q.feedback)}</p><small>${esc(info.rationale||'')}</small>
         ${state().settings.feedback===false?'</details>':''}</div>
         <div class="actions">${act('next','Continue','primary')}${act('modelAudio','Hear the model')}${info.verified?act('dispute','Flag this grade'):''}
-        ${!info.verified&&state().settings.mix?act('selfCheck','Optional self-check'):''}
+        ${!info.verified&&(info.original||state().settings.mix)?act('selfCheck','Optional self-check'):''}
         ${s.kind==='Lesson'&&info.verdict==='incorrect'&&state().settings.policy==='manual'&&!info.requestedRetry&&(q.retryCount||0)<state().settings.retries?act('retry','Add another attempt'):''}</div>`:''
-    return heading(q.skill,s.kind==='Placement'?'Skill check':q.section)+card(`
+    return heading(q.skill,s.kind==='Placement'?'Skill check':s.kind==='Test out'?'Independent check':q.skill==='reading'||q.skill==='writing'?'Japanese practice':q.section)+card(`
       <div class="line"><small>Step ${s.pos+1} of ${s.queue.length}</small>${act('pauseCourse','Save and close')}</div>
       <progress max="${s.queue.length}" value="${s.pos+1}"></progress>
       <div class="task">${esc(q.prompt)}</div>
@@ -333,6 +361,7 @@
     const activities=listUnits()
     const suggestion=activities.find(u=>u.key===gaps[0]?.unit)||next
     return heading(run.kind,complete?'Section completed':incomplete?'Progress saved':'Practice summary')+
+      (['Test out','Placement'].includes(run.kind)?card('<h2>Review your answers</h2>'+run.results.map(activityDetail).join('')):'')+
       (run.kind==='Placement'?window.Placement?.result(data,run,listUnits())||'':'')+
       card(facts([['Verified correct',passed+' / '+checked.length],['Ungraded',run.results.length-checked.length],['Time',duration(run.results.reduce((n,e)=>n+e.ms,0))]])+
       '<p>'+(gaps.length?'Focus on '+esc(gaps[0].skill)+' in '+esc(gaps[0].section)+'. Review other skills separately.':checked.length?'Follow up after a delay to check retention.':'No independently verified result yet.')+'</p>'+
@@ -352,13 +381,18 @@
     const history=profile.events.filter(e=>e.key===evidenceKey&&e.skill===skill&&e.verified)
     const previous=history.at(-1)
     const verified=['correct','incorrect'].includes(attempt.verdict)
-    const assisted=!!(q.assisted||q.free||s.text||s.assisted)
+    const assisted=!!(kind==='model'||q.assisted||q.free||s.text||s.assisted)
     const lastContact=profile.events.findLast(e=>e.unit===q.unit)
     const delayed=!!lastContact&&s.started-lastContact.at>=profile.settings.interval*day&&!assisted&&verified
     const item={...attempt,key:q.key,unit:q.unit,section:q.section,skill,at,startedAt:s.started,ms:s.elapsed+(s.active?Math.max(0,at-s.active):0),
       verified,assisted,delayed,choice:!!(q.choices||s.alternatives),inputMode:s.alternatives?'choice':s.mode,
-      transfer:/^Transfer/i.test(q.prompt)&&!assisted&&!previous,source:s.source||'text',kind:s.kind,input,plays:s.plays||0}
+      transfer:!assisted&&(/^Transfer/i.test(q.prompt)&&!previous||!!q.formId&&!profile.events.some(e=>e.formId===q.formId)),source:s.source||'text',kind:s.kind,input,plays:s.plays||0}
+    if(q.formId){item.formId=q.formId;item.freshForm=!profile.events.some(e=>e.formId===q.formId)}
     item.key=evidenceKey
+    item.prompt=q.prompt
+    item.reference=q.answers.slice()
+    if(s.kind==='Test out'||s.kind==='Placement')item.explanation=q.feedback
+    item.rule='strict-1'
     const next=StrictGrade.review(history,item,{maxDays:profile.settings.maxDays})
     Object.assign(item,next)
     if(item.close&&profile.settings.policy==='adaptive'&&previous?.interval>2&&previous.verdict==='correct'){
@@ -449,7 +483,12 @@
     }else if(key==='playExample'){sound(unit.unit.example);return false}
     else if(key==='start'||key==='testout'){
       const check=key==='testout'
+      const variants=check?window.Testout?.forms(unitItems):null
+      // A new written form can replace the equivalent skill only.
+      // Keep every other independent check, including listening, in the queue.
+      const forms=new Map((variants||[]).map(task=>[task.key,task]))
       const queue=unitItems.filter(x=>!/^Delayed/i.test(x.prompt)&&(!check||!['speaking','writing'].includes(x.skill)))
+      if(check)queue.forEach((q,i)=>{if(forms.has(q.key))queue[i]=forms.get(q.key)})
       if(!check&&s.settings.mix)queue.push({skill:'writing',prompt:'Apply this pattern in an original sentence.',answers:[unit.unit.example],feedback:unit.unit.explain,key:unit.key+'/free',unit:unit.key,section:unit.unit.title,free:true})
       begin(check?shuffled(queue):queue,check?'Test out':'Lesson',unit.key)
     }else if(key==='short'||key==='full'||key==='self')chooseStart(key)
@@ -503,6 +542,10 @@
     }else if(key==='dispute'){
       const e=run.grade
       e.original=e.verdict
+      e.originalReason=e.reason
+      e.originalRationale=e.rationale
+      e.originalDue=e.due
+      e.disputedAt=Date.now()
       e.verdict='unverified'
       e.verified=false
       e.close=false
@@ -517,6 +560,7 @@
     }else if(key==='selfCheck'){
       run.grade.selfChecked=true
       run.grade.rating=confirm('Does your answer meet the aim of this exercise? OK for yes, Cancel for unsure.')?'yes':'unsure'
+      run.grade.ratedAt=Date.now()
       message='Personal rating saved separately.'
     }else if(key==='import'){
       Imports.open({data,save,lists:data.lists,onSave:async({name,words})=>{
@@ -547,6 +591,7 @@
     message=''
   }
   function bind(){
+    if(screen==='course')window.Packs?.upcoming?.(nextUnit()?.pack.id)
     if(screen==='course'&&tab==='timetable')window.Budget?.bind(data,activities(),save,(id,minutes)=>{
       state().plannedMinutes=minutes
       go(id)
@@ -617,5 +662,5 @@
     if(s&&tab==='path')tab='session'
     if(tab==='session'&&s&&!s.grade&&!s.active)s.active=Date.now()
   }
-  window.Study={entry,view,pause,bind,resume,playbackError:played,speechStarted}
+  window.Study={entry,view,pause,bind,resume,playbackError:played,speechStarted,speechEnded}
 })()

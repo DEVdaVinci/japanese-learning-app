@@ -160,3 +160,43 @@ test('unverified and self-checked answers preserve the existing due date', () =>
   const saved = {...first, interval:12}
   assert.equal(review([saved], {...next, verdict:'unverified'}, {maxDays:5}).due, 12 * day)
 })
+
+test('spoken normalization keeps questions and English word boundaries distinct', () => {
+  const spoken = {skill:'speaking', complete:true, answers:['そうです。']}
+  assert.equal(check(spoken, 'そうです?').verdict, 'incorrect')
+  assert.equal(check(spoken, 'そう です。').verdict, 'correct')
+  assert.equal(check({...spoken, answers:['I am 日本人']}, 'Iam日本人').verdict, 'incorrect')
+  assert.equal(check({...spoken, answers:['I am 日本人']}, 'I am 日 本 人').verdict, 'correct')
+  assert.equal(check({...spoken, answers:['そうです?']}, 'そうです?').verdict, 'correct')
+})
+
+test('early retraining cannot postpone a scheduled check or grow its interval', () => {
+  const original = Object.freeze({...first, interval:12, due:12*day})
+  const early = {...first, at:day, startedAt:day}
+  const earlyResult = review([original], early)
+  assert.equal(earlyResult.due, 12*day)
+  assert.equal(earlyResult.interval, 12)
+  const history = [original, {...early, ...earlyResult}]
+  const due = review(history, {...first, at:12*day, startedAt:12*day})
+  assert.equal(due.interval, 24)
+  assert.equal(due.due, 36*day)
+  assert.equal(original.due, 12*day)
+  // A session started before the deadline remains early even if submitted later.
+  assert.equal(review(history, {...first, startedAt:12*day-1, at:12*day+1}).due, 12*day)
+})
+
+test('helped, missed and disputed retraining cannot replace independent evidence', () => {
+  const original = Object.freeze({...first, interval:1, due:day})
+  const early = {...first, at:1000}
+  for (const changes of [{assisted:true}, {verdict:'incorrect'}, {verdict:'skipped'},
+    {effort:'Hard'}]) {
+    const result = review([original], {...early, ...changes})
+    assert.equal(result.due, day)
+    assert.equal(result.interval, 1)
+  }
+  const history = [original, {...early, verdict:'unverified', interval:50, due:51*day},
+    {...early, selfChecked:true, interval:40, due:41*day}]
+  assert.equal(review(history, next).interval, 2)
+  assert.equal(review(history, next).due, 3*day)
+  assert.equal(review([original], {...next, assisted:true}).interval, 1)
+})

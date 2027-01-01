@@ -27,7 +27,7 @@
     })
   }
 
-  function request(worker, action, withAudio) {
+  function request(worker, action, options = {}) {
     return new Promise((resolve, reject) => {
       const channel = new MessageChannel()
       const timer = setTimeout(() => {
@@ -40,7 +40,7 @@
         if (data.error) reject(Error(data.error))
         else resolve(data)
       }
-      worker.postMessage({action, withAudio}, [channel.port2])
+      worker.postMessage({action, ...options}, [channel.port2])
     })
   }
 
@@ -60,6 +60,86 @@
     })
   }
 
+  // Build from the same examples and exact Japanese keys used by playback.
+  // Only bundled words go to the worker, never a learner's imported lists.
+  function lessonChoices() {
+    const choices = new Map()
+    for (const pack of [...Kana.charts, ...Course, ...(window.FieldTasks || [])]) {
+      const paths = new Set()
+      function include(text) {
+        if (nativeReadings.has(text)) paths.add('audio/' + nativeReadings.get(text) + '.mp3')
+        if (Object.hasOwn(CourseAudio, text)) paths.add(CourseAudio[text])
+      }
+      for (const unit of pack.units) {
+        include(unit.example)
+        for (const question of unit.questions) {
+          include(question.audio)
+          include(question.answers[0])
+        }
+      }
+      const chapter = pack.id.match(/^lesson-(\d+)$/)
+      if (chapter) {
+        for (const group of genki[Number(chapter[1])-1]?.groups || []) {
+          for (const [word] of group.words) include(word)
+        }
+      }
+      if (paths.size) choices.set(pack.id, {title: pack.title, paths: [...paths]})
+    }
+    return choices
+  }
+
+  let upcomingId
+  let pendingId
+  let pauseReason = ''
+  function pauseDownloads(reason) {
+    pendingId = null
+    pauseReason = reason
+  }
+
+  function connectionPause() {
+    if (!navigator.onLine) return 'Automatic downloads are paused while offline.'
+    const link = navigator.connection
+    if (link?.saveData || ['cellular','bluetooth'].includes(link?.type) ||
+        ['slow-2g','2g','3g'].includes(link?.effectiveType)) return 'Automatic downloads are paused on this connection.'
+    return ''
+  }
+
+  function upcoming(id) {
+    upcomingId = id
+    if (!supported || !id || pendingId === id || working || dialog?.open) return
+    const reason = connectionPause()
+    if (reason) return pauseDownloads(reason)
+    pendingId = id
+    addLesson(id).catch(() => {
+      pauseDownloads('The next lesson could not download. Check the connection and storage, then reopen the course.')
+    })
+  }
+
+  async function addLesson(id) {
+    const reg = await registration
+    if (!reg.active || reg.installing || reg.waiting) {
+      pendingId = null
+      return
+    }
+    const status = await request(reg.active, 'status')
+    if (!status.automatic || status.firstMissing || status.selected.includes(id)) return
+    const lesson = lessonChoices().get(id)
+    if (!lesson) return
+    const space = await navigator.storage?.estimate?.()
+    // Staging temporarily holds both packs. Leave room for progress writes.
+    if (space && space.quota - space.usage < status.bytes + 8 * 1024 * 1024) {
+      return pauseDownloads('Automatic downloads are paused. Free up storage and reopen the course.')
+    }
+    if (id !== upcomingId || working || dialog?.open || reg.waiting || reg.installing) {
+      pendingId = null
+      return
+    }
+    const reason = connectionPause()
+    if (reason) return pauseDownloads(reason)
+    await request(reg.active, 'extend', {version:status.version, selection:{[id]:lesson.paths}})
+    pauseReason = ''
+  }
+
   function open() {
     if (dialog?.open) return
     if (!dialog) {
@@ -73,7 +153,8 @@
           #course-packs .line{gap:6px}
           #course-packs fieldset{border:1px solid var(--line);border-radius:12px;margin:16px 0;padding:8px 14px;min-width:0}
           #course-packs label{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
-          #course-packs input{accent-color:var(--ink);width:18px;height:18px}
+          #course-packs input{accent-color:var(--ink);width:18px;height:18px;flex:none}
+          #pack-choices{max-height:32vh;overflow:auto;overscroll-behavior:contain}
           #course-packs .actions{flex-wrap:wrap;margin:12px 0}
           #course-packs button:disabled{opacity:.6;cursor:wait}
           #pack-status{overflow-wrap:anywhere;margin:10px 0}
@@ -87,6 +168,7 @@
         <dl id="pack-count" hidden>
           <div><dt>Course version</dt><dd id="pack-version"></dd></div>
           <div><dt>Course files</dt><dd id="pack-files"></dd></div>
+          <div><dt>Saved size</dt><dd id="pack-size"></dd></div>
           <div><dt>Vocabulary recordings</dt><dd id="pack-audio"></dd></div>
           <div id="pack-examples"><dt>Synthetic Japanese clips</dt><dd id="pack-synthetic"></dd></div>
         </dl>
@@ -95,6 +177,13 @@
             <legend>Save for offline study</legend>
             <label><input type="radio" name="course-pack" value="lessons">Lessons only</label>
             <label><input type="radio" name="course-pack" value="full" checked aria-describedby="pack-detail">Lessons and recordings</label>
+            <label><input type="radio" name="course-pack" value="custom">All lessons with selected audio</label>
+            <div id="pack-custom" hidden>
+              <div id="pack-choices"></div>
+              <label><input type="checkbox" id="pack-auto">Automatically add my next lesson’s audio</label>
+              <p class="small" id="pack-paused" hidden></p>
+              <p class="small">While studying online, the app keeps earlier downloads and adds the next lesson. Mobile data may be used if your browser can’t identify the connection. Downloads pause on reported cellular, slow or data-saving connections.</p>
+            </div>
             <p class="small" id="pack-detail">Includes vocabulary recordings and synthetic Japanese speech for lessons. Synthetic pronunciation is unverified.</p>
           </fieldset>
           <div class="actions">
@@ -103,7 +192,7 @@
             <button class="secondary" id="pack-updates">Check for updates</button>
             <button class="secondary" id="pack-restart" hidden>Restart app</button>
           </div>
-          <p class="small">Save to repair the current version or download a newer one. Lessons only removes saved recordings. Restart after saving to load updates.</p>
+          <p class="small">Saving replaces the previous pack and removes unselected recordings. Restart after saving to load updates.</p>
           <div class="actions"><button class="secondary" id="pack-install" hidden>Install app</button></div>
           <p class="small" id="pack-tip">To install, use your browser’s Install app or Add to Home Screen option when available. Clearing site data removes offline files and study history.</p>
         </div>`
@@ -119,6 +208,28 @@
       return
     }
     get('controls').hidden = false
+    const choices = lessonChoices()
+    const custom = dialog.querySelector('[value="custom"]')
+    const full = dialog.querySelector('[value="full"]')
+    const lessons = dialog.querySelector('[value="lessons"]')
+    const boxes = new Map()
+    get('choices').replaceChildren()
+    for (const [id, lesson] of choices) {
+      const label = document.createElement('label')
+      const box = document.createElement('input')
+      box.type = 'checkbox'
+      box.value = id
+      label.append(box, lesson.title + ' (' + lesson.paths.length + ')')
+      boxes.set(id, box)
+      get('choices').append(label)
+    }
+    for (const radio of [full, lessons, custom]) {
+      radio.onchange = () => { get('custom').hidden = !custom.checked }
+    }
+    dialog.onclose = () => {
+      pendingId = null
+      upcoming(upcomingId)
+    }
     get('install').hidden = !promptEvent
     get('install').onclick = async () => {
       if (!promptEvent) return
@@ -138,7 +249,6 @@
       if (working) return
       working = true
       const save = action === 'save'
-      const full = dialog.querySelector('[value="full"]')
       const controls = dialog.querySelectorAll('fieldset, #pack-save, #pack-check, #pack-restart, #pack-updates')
       controls.forEach(control => control.disabled = true)
       get('status').textContent = save ? 'Downloading the latest course…' : 'Checking offline files…'
@@ -148,7 +258,15 @@
         await waitForInstall(reg)
         const worker = reg.waiting || reg.active
         if (!worker) throw Error('Offline setup failed. Reconnect and try again.')
-        const result = await request(worker, action, full.checked)
+        const selection = {}
+        if (custom.checked) {
+          for (const [id, box] of boxes) {
+            if (box.checked) selection[id] = choices.get(id).paths
+          }
+        }
+        const result = await request(worker, action, {
+          withAudio:full.checked, selection, automatic:custom.checked && get('auto').checked
+        })
         restartNeeded ||= save || !!reg.waiting
         get('restart').hidden = !restartNeeded
         get('count').hidden = !!result.missing
@@ -157,16 +275,25 @@
           return
         }
         full.checked = result.withAudio
-        dialog.querySelector('[value="lessons"]').checked = !result.withAudio
-        const complete = result.lessons === result.total && (!result.withAudio || result.audio === result.clips)
+        const selected = result.selected || []
+        custom.checked = !!(selected.length || result.automatic)
+        lessons.checked = !result.withAudio && !custom.checked
+        get('custom').hidden = !custom.checked
+        get('auto').checked = !!result.automatic
+        get('paused').textContent = connectionPause() || pauseReason
+        get('paused').hidden = !result.automatic || !get('paused').textContent
+        for (const [id, box] of boxes) box.checked = selected.includes(id)
+        const complete = !result.firstMissing
         get('version').textContent = result.version
         get('files').textContent = result.lessons + '/' + result.total
+        get('size').textContent = result.bytes ? (result.bytes / 1048576).toFixed(1) + ' MiB' : 'Unknown'
         get('audio').textContent = (result.audio - result.synthetic) + '/' + (result.clips - result.examples)
         get('examples').hidden = !result.examples
         get('synthetic').textContent = result.synthetic + '/' + result.examples
         get('status').textContent = complete
           ? (restartNeeded ? 'Pack saved. Restart when you finish your session.' :
-            result.withAudio ? 'Lessons and audio are ready offline.' : 'Lessons are ready offline. Audio files need a connection.')
+            result.withAudio ? 'Lessons and audio are ready offline.' :
+            selected.length ? 'Lessons and selected audio are ready offline.' : 'Lessons are ready offline. Audio files need a connection.')
           : 'Missing ' + result.firstMissing + '. Save the pack again while online to repair it.'
         if (action === 'updates' && complete && !reg.waiting) {
           get('status').textContent = result.available === result.version
@@ -188,5 +315,5 @@
     get('updates').onclick = () => inspect('updates')
     inspect('status')
   }
-  window.Packs = { open }
+  window.Packs = { open, upcoming }
 })()

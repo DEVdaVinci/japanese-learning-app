@@ -177,6 +177,29 @@ if (process.env.PLAYWRIGHT_CORE) {
     await page.locator('dialog').waitFor({ state: 'detached' })
     await page.evaluate(() => grant())
     assert.equal(await page.evaluate(() => tracksStopped), 4)
+    // No native bridge is required: a hidden page cancels the pending request,
+    // and a late permission grant must immediately release its stream.
+    await page.evaluate(() => openTest())
+    await click('record')
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable:true, value:true })
+      document.dispatchEvent(new Event('visibilitychange'))
+      grant()
+    })
+    await page.waitForFunction(() => tracksStopped === 5)
+    await page.evaluate(() => Object.defineProperty(document, 'hidden', { configurable:true, value:false }))
+    await click('record')
+    await page.evaluate(() => grant())
+    await page.locator('[data-action=stop]:enabled').waitFor()
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable:true, value:true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await page.waitForFunction(() => tracksStopped === 6)
+    await page.locator('.preview').waitFor()
+    assert.equal(await page.locator('.list li').count(), 2)
+    await page.evaluate(() => Object.defineProperty(document, 'hidden', { configurable:true, value:false }))
+    await click('close')
     assert.deepEqual(errors, [])
     console.log('Synthetic v1 upgrade, permission, recording, comparison and cleanup browser checks passed.')
   } finally {

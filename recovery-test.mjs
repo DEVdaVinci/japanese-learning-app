@@ -11,7 +11,7 @@ const source = readFileSync(new URL('./recovery.js', import.meta.url), 'utf8')
 const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8')
 const window = {crypto: webcrypto}
 // Exercise private helpers without adding a second public API to the app.
-vm.runInNewContext(source.replace('Object.freeze({open})', '({open, backup, parse, preview})'),
+vm.runInNewContext(source.replace('Object.freeze({open,', 'Object.freeze({open, backup, parse, preview,'),
   {window, TextEncoder, structuredClone})
 const {backup, parse, preview} = window.Recovery
 const at = 1700000000000
@@ -33,6 +33,40 @@ const practice = [
 ]
 const file = await backup(local, practice)
 const json = value => JSON.parse(JSON.stringify(value))
+
+function pausedFeedback() {
+  const course = structuredClone(local.course)
+  const question = {key: 'hira/0/1', unit: 'hira/0', skill: 'kana reading', prompt: 'Read い', answers: ['i']}
+  const paused = (kind, grade) => {
+    course.events.push(grade)
+    return {kind, grade, results: [grade], version: 1, queue: [question], pos: 0,
+      draft: grade.input, elapsed: 450, active: 0, started: grade.at - 450, at: grade.at - 450, mode: 'system'}
+  }
+  course.settings.policy = 'manual'
+  course.settings.mix = true
+  course.assessment = paused('Placement', {...course.events[0], at: at + 1000, input: 'e', verified: false, verdict: 'unverified'})
+  course.session = paused('Lesson', {...course.events[0], at: at + 2000, input: 'a', verdict: 'incorrect'})
+  return {...local, course}
+}
+
+test('resumed retry and self-check update history and can be backed up again', async () => {
+  const original = pausedFeedback()
+  const restored = await parse(await backup(original, practice))
+  const c = restored.local.course
+  // These are the edits made in study.js while paused feedback is on screen.
+  c.session.grade.requestedRetry = true
+  c.assessment.grade.selfChecked = true
+  c.assessment.grade.rating = 'yes'
+  assert.equal(c.session.results[0].requestedRetry, true)
+  assert.equal(c.assessment.results[0].rating, 'yes')
+  const saved = await parse(await backup(restored.local, restored.practice))
+  assert.deepEqual(json(saved.local.course.events[0]), original.course.events[0])
+  assert.equal(saved.local.course.events[1].rating, 'yes')
+  assert.equal(saved.local.course.events[2].requestedRetry, true)
+  assert.equal(saved.local.course.session.draft, 'a')
+  assert.equal(saved.local.course.assessment.draft, 'e')
+  assert.deepEqual(json(saved.local.course.settings), original.course.settings)
+})
 
 test('v1 round trip preserves chronology even when timestamps and words coincide', async () => {
   const decoded = await parse(file)
@@ -86,6 +120,7 @@ test('incomplete, damaged, incompatible and malformed rechecksummed files fail c
 
 const browserOptions = {skip: !process.env.CHROME && 'Set CHROME and PLAYWRIGHT_CORE for the browser test'}
 test('offline overlay, interrupted transfers, concurrency, rollback and idempotence', browserOptions, async t => {
+  const file = await backup(pausedFeedback(), practice)
   const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
   const browser = await chromium.launch({headless: true, executablePath: process.env.CHROME})
   t.after(() => browser.close())
@@ -231,6 +266,11 @@ test('offline overlay, interrupted transfers, concurrency, rollback and idempote
   await text('Compare profiles')
   const after = await commit(changed.local.revision + 1)
   assert.equal(after.local.lists[0].name, 'Synthetic')
+  assert(await page.evaluate(() => {
+    const {session, assessment, events} = data.course
+    return session.grade === events[2] && session.grade === session.results[0] &&
+      assessment.grade === events[1] && assessment.grade === assessment.results[0]
+  }), 'feedback links survived the restore transaction and reload')
   assert.deepEqual(after.practice, json(practice))
   assert.equal(after.unrelated, 42)
   assert.equal(after.saved, before.saved)

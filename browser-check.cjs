@@ -141,6 +141,7 @@ async function run(){
     await page.selectOption('[data-set=first][data-step="1"][data-prop=cue]','audio')
     await act('today')
     await act('start')
+    await page.waitForFunction(()=>data.run?.plays?.some(p=>p.lang==='ja'))
     assert.equal(await page.evaluate(()=>data.run.plays[0].lang),'ja')
     await act('card')
     await answer('gakusei')

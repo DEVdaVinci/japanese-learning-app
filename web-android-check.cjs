@@ -101,7 +101,16 @@ async function main() {
       }
     },clips)
     const button = action=>page.locator('[data-path="'+action+'"]').first()
-    const go = action=>button(action).click()
+    async function go(action) {
+      const main = await page.locator('main').elementHandle()
+      await button(action).click()
+      // Playback updates its own note. Grading and navigation redraw only
+      // after the transaction completes, so wait for the previous task to retire.
+      if (!['audio','playExample'].includes(action)) {
+        await page.waitForFunction(node=>!node.isConnected,main)
+      }
+      await main.dispose()
+    }
     const openCourse = async () => {
       await page.goto(origin)
       await page.waitForFunction(()=>ready)

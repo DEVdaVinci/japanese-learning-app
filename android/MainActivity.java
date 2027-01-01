@@ -277,12 +277,20 @@ public final class MainActivity extends Activity {
         if (callback != null) callback.onReceiveValue(uri == null ? null : new Uri[] {uri});
     }
 
-    private Uri selectedDocument(Intent data, String[] types) {
+    private Uri grantedDocument(Intent data) {
         if (data == null || data.getClipData() != null ||
                 (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) return null;
         Uri uri = data.getData();
         if (uri == null || !"content".equals(uri.getScheme()) || uri.getAuthority() == null ||
+                uri.getAuthority().isEmpty() || checkUriPermission(uri, android.os.Process.myPid(),
+                    android.os.Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED ||
                 !DocumentsContract.isDocumentUri(this, uri)) return null;
+        return uri;
+    }
+
+    private Uri selectedDocument(Intent data, String[] types) {
+        Uri uri = grantedDocument(data);
+        if (uri == null) return null;
         String mime = getContentResolver().getType(uri);
         for (String allowed : types) if (allowed.equalsIgnoreCase(mime)) return uri;
         return null;
@@ -319,19 +327,27 @@ public final class MainActivity extends Activity {
             photoResult("", "");
             return;
         }
-        Uri uri = data == null ? null : data.getData();
+        Uri uri = null;
+        try {
+            if (status == RESULT_OK) uri = grantedDocument(data);
+        } catch (RuntimeException unavailable) {
+            // The chosen provider may no longer be available.
+        }
         if (status != RESULT_OK) {
             photoResult("", "Photo selection canceled.");
-        } else if (uri == null || !"content".equals(uri.getScheme()) || uri.getAuthority() == null ||
-                (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) {
+        } else if (uri == null) {
             photoResult("", "Choose a local photo again.");
         } else {
             PhotoReader active = photoReader;
             photoProgress = new AlertDialog.Builder(this)
                 .setTitle("Reading Japanese text")
                 .setMessage("Recognizing text on this device. You can edit the result before importing it.")
-                .setNegativeButton(android.R.string.cancel, (dialog, which) -> dialog.cancel())
-                .setOnCancelListener(dialog -> photoResult("", "Photo recognition canceled."))
+                .setNegativeButton(android.R.string.cancel, (dialog, which) -> {
+                    if (photoReader == active) photoResult("", "Photo recognition canceled.");
+                })
+                .setOnCancelListener(dialog -> {
+                    if (photoReader == active) photoResult("", "Photo recognition canceled.");
+                })
                 .show();
             try {
                 active.read(this, uri, (text, error) -> runOnUiThread(() -> {
@@ -386,8 +402,19 @@ public final class MainActivity extends Activity {
                         }
                         @Override public void onDone(String token) {
                             runOnUiThread(() -> {
-                                if (token.equals(activeUtterance)) activeUtterance = null;
+                                if (destroyed || !resumed || !token.equals(activeUtterance) ||
+                                        waitingId != generation) return;
+                                activeUtterance = null;
+                                if (!utteranceStarted) {
+                                    voiceError(generation);
+                                    return;
+                                }
+                                browser.evaluateJavascript("window.Study?.speechEnded(" + generation + ")", null);
                             });
+                        }
+                        @Override public void onStop(String token, boolean interrupted) {
+                            // Explicit stop and replacement retire the old token before this callback.
+                            onError(token);
                         }
                         @Override public void onError(String token) {
                             runOnUiThread(() -> {

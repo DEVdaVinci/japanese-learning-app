@@ -10,9 +10,11 @@
     let text = value.replace(/[！-～｡-ﾟ]+/gu, part => part.normalize('NFKC'))
       .normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase().replaceAll('’', "'")
     if (skill === 'sayEn' || skill === 'sayJa' || skill === 'speaking') {
-      text = text.replace(/[。.!?]+$/, '').trim()
+      // A question mark can change a statement into a question.
+      text = text.replace(/[。.!]+$/, '').trim()
       if (skill === 'sayJa' || /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(text)) {
-        text = text.replaceAll(' ', '')
+        const japanese = '[\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Han}ー]'
+        text = text.replace(new RegExp('(?<=' + japanese + ') +(?=' + japanese + ')', 'gu'), '')
       }
     }
     return text
@@ -88,19 +90,24 @@
 
     function advance(previous, event) {
       const verdict = event.verdict ?? (event.ok === true ? 'correct' : event.ok === false ? 'incorrect' : null)
+      function soon(rationale) {
+        const result = schedule(event.at, min, rationale)
+        return previous?.due > event.at && previous.due < result.due
+          ? {...previous, rationale} : result
+      }
       if (!['correct', 'incorrect', 'skipped'].includes(verdict) || event.selfChecked) {
         if (!previous) return {due:null, interval:0, rationale:'Waiting for a checked answer.'}
         return {...previous, rationale:'Kept the previous date pending a checked answer.'}
       }
-      if (verdict === 'skipped') return schedule(event.at, min, 'Skipped. Try again at the shortest interval.')
+      if (verdict === 'skipped') return soon('Skipped. Try again at the shortest interval.')
       if (verdict === 'incorrect') {
-        return schedule(event.at, min, event.close ? 'Near miss. Check the spelling again soon.' : 'Missed. Practise again soon.')
+        return soon(event.close ? 'Near miss. Check the spelling again soon.' : 'Missed. Practise again soon.')
       }
-      if (event.assisted) return schedule(event.at, min, 'Check again without help.')
-      if (event.effort === 'Hard' || event.ms > slow) return schedule(event.at, min, 'Difficult recall. Check again soon.')
+      if (event.assisted) return soon('Check again without help.')
+      if (event.effort === 'Hard' || event.ms > slow) return soon('Difficult recall. Check again soon.')
       if (!previous?.interval) return schedule(event.at, min, 'First recall. Check after a delay.')
       if ((event.startedAt ?? event.at) < previous.due) {
-        return schedule(event.at, previous.interval, 'Early practice. Repeat the same interval.')
+        return {...previous, rationale:'Early practice. Kept the scheduled check date.'}
       }
       const easy = event.effort === 'Easy'
       const factor = easy ? growth * 1.5 : growth
@@ -111,9 +118,12 @@
     let previous = null
     for (const event of events) {
       if (event.selfChecked || event.verdict === 'unverified') continue
-      if (Number.isFinite(event.interval) && event.interval > 0) {
+      const early = previous && (event.startedAt ?? event.at) < previous.due
+      if (event.assisted || early) {
+        previous = advance(previous, event)
+      } else if (Number.isFinite(event.interval) && event.interval > 0) {
         // A changed limit applies to the next interval, not the previous deadline.
-        previous = {interval:event.interval, due:event.at + event.interval * day}
+        previous = {interval:event.interval, due:Number.isFinite(event.due) ? event.due : event.at + event.interval * day}
       } else {
         previous = advance(previous, event)
       }

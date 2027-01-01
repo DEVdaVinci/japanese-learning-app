@@ -28,7 +28,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 PYTHON = (sys.executable, "-I", "-B")
 REGRESSIONS = (
-    "check.mjs", "course-check.mjs", "web-package-test.mjs", "course-audit.mjs", "answer-audit.mjs", "voice-check.mjs",
+    "check.mjs", "course-check.mjs", "web-package-test.mjs", "course-audit.mjs", "answer-audit.mjs", "release-map-test.mjs", "voice-check.mjs",
+    "course-version-test.mjs", "testout-test.mjs", "startup-recovery-test.mjs",
     "abilities-test.mjs", "budget-test.mjs", "grading-test.mjs", "guidance-test.mjs",
     "field-review-test.mjs", "handoff-test.mjs", "import-outcomes-test.mjs", "imports-test.mjs",
     "legacy-grade-test.mjs", "listening-test.mjs", "offline-test.cjs",
@@ -39,7 +40,8 @@ BROWSER = (
     "browser-check.cjs", "continuity-test.cjs", "integrity-test.cjs",
     "integrated-check.cjs", "study-risk.cjs", "course-path.cjs", "tools-check.cjs",
     "strict-check.cjs", "visual-check.cjs", "photo-check.cjs", "playback-check.cjs",
-    "install-check.cjs", "consent-check.cjs", "policy-check.cjs", "study-plan-check.cjs", "experiment-check.cjs", "preferences-check.cjs",
+    "install-check.cjs", "consent-check.cjs", "policy-check.cjs", "study-plan-check.cjs", "experiment-check.cjs", "preferences-check.cjs", "word-audio-check.cjs", "reading-safety-check.cjs",
+    "model-evidence-check.cjs", "novel-form-check.cjs",
 )
 
 
@@ -176,7 +178,11 @@ def main():
     if args.browser:
         for script in BROWSER:
             add(script, [node, script], True)
+    if args.apk and args.gradle and args.device:
+        add("Android component and picker checks",
+            [*PYTHON, str(ROOT / "android-offline-assert.py"), "--apk", str(args.apk.resolve())])
     if args.apk and args.browser:
+        add("Android native bridge fixture", [node, "android-bridge-check.cjs", "--apk", str(args.apk.resolve())], True)
         add("Android lessons from APK", [node, "web-android-check.cjs", "--apk", str(args.apk.resolve())], True)
     if args.device:
         probe = [*PYTHON, "device-probe.py"]

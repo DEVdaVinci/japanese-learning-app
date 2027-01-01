@@ -106,9 +106,9 @@ function dispatch(type, props = {}) {
   events[type]({...props, waitUntil(value) { result = value }, respondWith(value) { result = value }})
   return result
 }
-async function send(action, withAudio) {
+async function send(action, withAudio, options = {}) {
   let result
-  await dispatch('message', {data:{action, withAudio}, ports:[{postMessage(data){ result = data }}]})
+  await dispatch('message', {data:{action, withAudio, ...options}, ports:[{postMessage(data){ result = data }}]})
   return result
 }
 const read = (path, range) => dispatch('fetch', {
@@ -238,6 +238,42 @@ async function test() {
   const repaired = await send('save', true)
   assert.equal(repaired.synthetic, examples.length)
   assert.equal(repaired.audio, full.audio)
+  const first = {greetings:[lessonClip]}
+  const extra = {version:repaired.version, selection:{numbers:[clip, lessonClip]}}
+  const manual = await send('save', false, {selection:first})
+  assert.equal(manual.audio, 1)
+  assert.equal(manual.synthetic, 1)
+  assert.deepEqual(await send('extend', false, extra), manual)
+  const partial = await send('save', false, {selection:first, automatic:true})
+  assert.equal(partial.automatic, true)
+  assert.deepEqual([...partial.selected], ['greetings'])
+  await dispatch('install')
+  assert.deepEqual(await send('status'), partial)
+  assert.match((await send('save', false, {selection:{bad:['../outside.mp3']}})).error, /audio has changed/)
+  // Interrupted storage writes and a failed network addition leave both
+  // the installed lesson audio and the saved preference intact.
+  interrupted = clip
+  assert.match((await send('extend', false, extra)).error, /Interrupted cache write/)
+  interrupted = ''
+  fail = clip
+  assert.match((await send('extend', false, extra)).error, /download/)
+  fail = ''
+  assert.deepEqual(await send('status'), partial)
+  offline = true
+  assert.equal(await (await read(lessonClip)).text(), recording)
+  await assert.rejects(read(clip), /Offline/)
+  offline = false
+  fail = 'study.js' // Extending uses verified local course bytes.
+  const extended = await send('extend', false, extra)
+  assert.deepEqual([...extended.selected], ['greetings','numbers'])
+  assert.equal(extended.audio, 2)
+  assert.equal(extended.bytes, partial.bytes + recording.length)
+  assert.equal(stores.size, 2)
+  fail = ''
+  const removed = await send('save', false)
+  assert.equal(removed.audio, 0)
+  assert.equal(removed.automatic, false)
+  assert.deepEqual(await send('extend', false, extra), removed)
   console.log('Offline reload, media ranges, repairs, interrupted update rollback, pack selection and restart passed.')
   console.log(full.lessons + ' course files and ' + full.audio + ' recordings discovered.')
 }
