@@ -4,10 +4,22 @@
   const DAY = 86400000, MB = 1048576
   const defaults = { days: 30, maxMB: 100, rule: 'all' }
   const rules = ['all', 'first', 'milestone']
+  const triggerEvents = ['any', 'lesson', 'check', 'assisted', 'unassisted']
+  const triggerSkills = ['any', 'speaking', 'listening', 'reading', 'writing']
   const settingsFor = s => ({
     days: Number.isInteger(+s?.days) && +s.days >= 1 && +s.days <= 3650 ? +s.days : defaults.days,
     maxMB: Number.isInteger(+s?.maxMB) && +s.maxMB >= 1 && +s.maxMB <= 1000 ? +s.maxMB : defaults.maxMB,
-    rule: rules.includes(s?.rule) ? s.rule : defaults.rule
+    rule: rules.includes(s?.rule) ? s.rule : defaults.rule,
+    triggers: {
+      enabled: s?.triggers?.enabled === true && triggerEvents.includes(s.triggers.event) &&
+        triggerSkills.includes(s.triggers.skill) && Number.isInteger(s.triggers.days) &&
+        s.triggers.days >= 1 && s.triggers.days <= 3650,
+      assessment: s?.triggers?.assessment === true,
+      achievement: s?.triggers?.achievement === true,
+      days: Number.isInteger(+s?.triggers?.days) && +s.triggers.days >= 1 && +s.triggers.days <= 3650 ? +s.triggers.days : 7,
+      event: triggerEvents.includes(s?.triggers?.event) ? s.triggers.event : 'any',
+      skill: triggerSkills.includes(s?.triggers?.skill) ? s.triggers.skill : 'any'
+    }
   })
   const same = (a, b) => a.prompt === b.prompt && a.skill === b.skill
   const expired = (r, s, now) => !r.milestone && r.created <= now - s.days * DAY
@@ -20,6 +32,21 @@
     return ''
   }
   const newest = (a, b) => b.created - a.created || b.id - a.id
+  function triggerReasons(rows, config, take, now) {
+    if (!config.enabled || !take.prompt || !take.skill) return []
+    if (config.skill !== 'any' && config.skill !== take.skill) return []
+    if (config.event === 'unassisted' && (!take.event || take.event === 'assisted')) return []
+    if (!['any','unassisted'].includes(config.event) && config.event !== take.event) return []
+    const previous = rows.filter(r => same(r,take) && (config.event === 'any' ||
+      (config.event === 'unassisted' ? !!r.event && r.event !== 'assisted' : r.event === config.event))).sort(newest)
+    const reasons = []
+    if (config.assessment && !previous.some(r => r.created > now - config.days * DAY))
+      reasons.push('First saved take in ' + config.days + ' days')
+    const rated = previous.find(r => [1,2,3].includes(r.rating))
+    if (config.achievement && rated && [1,2,3].includes(take.rating) && take.rating > rated.rating)
+      reasons.push('Self-rating improved from ' + rated.rating + ' to ' + take.rating)
+    return reasons
+  }
   function comparison(rows, target, preset) {
     const gap = preset === 'week' ? 7 * DAY : preset === 'month' ? 30 * DAY : 0
     let match
@@ -131,6 +158,150 @@
     return 'Recording failed. Check microphone access and try again.'
   }
 
+  // Personal archives are deliberately separate from profile backup and sync.
+  const archiveLimit = 32 * MB
+  const maxArchiveTakes = 1000
+  const maxArchiveBytes = 49 * MB
+  function checkArchiveSize(text) {
+    if (text.length >= maxArchiveBytes || new Blob([text]).size >= maxArchiveBytes)
+      throw Error('Archive must be smaller than 49 MiB. Choose fewer recordings.')
+  }
+  const identity = r => JSON.stringify([r.prompt, r.skill, r.created, r.rating ?? null, !!r.milestone, r.blob.type])
+  async function encodedAudio(r) {
+    const bytes = new Uint8Array(await r.blob.arrayBuffer())
+    let binary = ''
+    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
+    return btoa(binary)
+  }
+  async function signature(r) { return JSON.stringify([identity(r), await encodedAudio(r)]) }
+  async function makeArchive(db, selected) {
+    if (selected.length > maxArchiveTakes) throw Error('Select at most 1,000 recordings per archive.')
+    const picked = await new Promise((resolve,reject) => {
+      const tx=db.transaction('takes','readonly'), store=tx.objectStore('takes'), out=[]
+      for (const id of selected) { const request=store.get(id); request.onsuccess=()=>{if(request.result)out.push(request.result)} }
+      tx.oncomplete=()=>resolve(out); tx.onabort=()=>reject(tx.error)
+    })
+    if (!picked.length || picked.length !== selected.length) throw Error('Selected recordings changed. Reopen the library.')
+    if (size(picked) > archiveLimit) throw Error('Selected audio exceeds 32 MiB.')
+    for (const row of picked) {
+      if (row.reference == null) continue
+      const prior = picked.find(p => p.id === row.reference)
+      if (!prior) throw Error('Select each saved comparison source together with its milestone.')
+      if (!row.milestone || !same(prior,row) || newest(prior,row) <= 0) throw Error('Invalid saved comparison.')
+    }
+    const ids = new Set()
+    const takes = []
+    for (const r of picked) {
+      const record = {...r, rating:r.rating ?? null, milestone:!!r.milestone}
+      if (!r.blob?.size || !validMetadata(record, ids, r.blob.type))
+        throw Error('A selected take has unsupported recording details or audio format. Deselect it and try again.')
+      ids.add(r.id)
+      const audio = await encodedAudio(r)
+      takes.push({id:r.id, prompt:r.prompt, skill:r.skill, created:r.created, rating:r.rating ?? null,
+        milestone:!!r.milestone, reference:r.reference || null, reasons:r.reasons || [], event:r.event || '', type:r.blob.type, audio})
+    }
+    const text = JSON.stringify({format:'jla-voice-archive', version:1, takes})
+    checkArchiveSize(text)
+    return text
+  }
+  function validMetadata(r, ids, type) {
+    return Number.isSafeInteger(r?.id) && r.id > 0 && !ids.has(r.id) &&
+      typeof r.prompt === 'string' && r.prompt.length <= 1000 &&
+      typeof r.skill === 'string' && r.skill.length <= 100 &&
+      Number.isSafeInteger(r.created) && r.created >= 0 && r.created <= 8640000000000000 &&
+      typeof r.milestone === 'boolean' && [null,1,2,3].includes(r.rating) &&
+      typeof type === 'string' && /^audio\/(?:webm|ogg|mp4|mpeg|wav|x-wav)(?:;\s*codecs=[a-z0-9.,_-]+)?$/i.test(type) &&
+      (r.reasons === undefined || Array.isArray(r.reasons) && r.reasons.length <= 4 &&
+        r.reasons.every(x => typeof x === 'string' && x.length <= 200)) &&
+      (r.event === undefined || ['','lesson','check','assisted'].includes(r.event))
+  }
+  function parseArchive(text) {
+    checkArchiveSize(text)
+    let archive
+    try { archive = JSON.parse(text) } catch { throw Error('Invalid archive.') }
+    if (archive?.format !== 'jla-voice-archive' || archive.version !== 1 || !Array.isArray(archive.takes) || !archive.takes.length || archive.takes.length > maxArchiveTakes) throw Error('Invalid voice archive.')
+    const ids = new Set(), takes = archive.takes.map(r => {
+      if (!validMetadata(r, ids, r?.type) || typeof r.audio !== 'string' || !r.audio.length ||
+          r.audio.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(r.audio)) throw Error('Invalid recording in archive.')
+      ids.add(r.id)
+      let bytes
+      try {
+        const decoded = atob(r.audio)
+        bytes = new Uint8Array(decoded.length)
+        for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i)
+      } catch { throw Error('Invalid audio encoding.') }
+      return {id:r.id, prompt:r.prompt, skill:r.skill, created:r.created, rating:r.rating, milestone:r.milestone, reference:r.reference, reasons:r.reasons || [], event:r.event || '', blob:new Blob([bytes], {type:r.type})}
+    })
+    if (size(takes) > archiveLimit || takes.some(r => !r.blob.size)) throw Error('Invalid audio size.')
+    for (const row of takes) if (row.reference != null) {
+      const prior = takes.find(r => r.id === row.reference)
+      if (!row.milestone || !prior || !same(prior,row) || newest(prior,row) <= 0) throw Error('Invalid saved comparison.')
+    }
+    return takes
+  }
+  async function previewArchive(db, text) {
+    const takes = parseArchive(text)
+    const existing = await new Promise((resolve,reject)=>{
+      const request=db.transaction('catalog').objectStore('catalog').getAll()
+      request.onsuccess=()=>resolve(request.result); request.onerror=()=>reject(request.error)
+    })
+    const candidates = existing.filter(e=>takes.some(r=>e.prompt===r.prompt && e.skill===r.skill && e.created===r.created && (e.rating??null)===(r.rating??null) && !!e.milestone===r.milestone && e.bytes===r.blob.size))
+    const audio = await new Promise((resolve,reject)=>{
+      const tx=db.transaction('takes'), store=tx.objectStore('takes'), found=[]
+      for (const row of candidates) { const req=store.get(row.id); req.onsuccess=()=>{if(req.result)found.push(req.result)} }
+      tx.oncomplete=()=>resolve(found); tx.onabort=()=>reject(tx.error)
+    })
+    const signatures = await Promise.all(audio.map(signature))
+    const incoming = await Promise.all(takes.map(signature))
+    const duplicate = incoming.map((s,i) => signatures.indexOf(s) >= 0 ? audio[signatures.indexOf(s)].id : incoming.indexOf(s) < i ? -1 : null)
+    if (duplicate.includes(-1)) throw Error('Archive contains repeated recordings.')
+    takes.forEach((r,i) => {
+      if (duplicate[i] === null) return
+      const existingRow=existing.find(x=>x.id===duplicate[i])
+      const reference = r.reference == null ? null : duplicate[takes.findIndex(x=>x.id===r.reference)]
+      if ((existingRow.reference ?? null) !== reference || (existingRow.event || '') !== r.event || JSON.stringify(existingRow.reasons || []) !== JSON.stringify(r.reasons)) throw Error('A duplicate recording has different saved comparison or milestone details.')
+    })
+    return {takes, existing, duplicate}
+  }
+  function restoreArchive(db, preview) {
+    return new Promise((resolve,reject) => {
+      const tx = db.transaction(['takes','catalog','settings'],'readwrite')
+      const takes = tx.objectStore('takes'), catalog = tx.objectStore('catalog'), preferences = tx.objectStore('settings')
+      const current = catalog.getAll(), prefs = preferences.get('preferences')
+      let failure = 'Could not restore recordings.', added = 0
+      tx.onabort = () => reject(Error(failure))
+      tx.onerror = () => {}
+      tx.oncomplete = () => resolve(added)
+      prefs.onsuccess = () => {
+        const rows = current.result
+        const snapshot = list => JSON.stringify(list.map(r => [r.id,r.prompt,r.skill,r.created,r.rating ?? null,!!r.milestone,r.reference ?? null,r.event || '',r.reasons || [],r.bytes ?? r.blob?.size]))
+        if (snapshot(rows) !== snapshot(preview.existing)) { failure='Recordings changed. Preview again.'; tx.abort(); return }
+        const settings = settingsFor(prefs.result), fresh = preview.takes.filter((_,i) => preview.duplicate[i] === null)
+        if (size(rows) + size(fresh) > settings.maxMB * MB) { failure='Storage limit reached. No recordings were imported.'; tx.abort(); return }
+        const staged = [...rows]
+        for (const row of fresh) {
+          const why = reason(staged, settings, row)
+          if (why) { failure=why + ' No recordings were imported.'; tx.abort(); return }
+          staged.push(metadata(row))
+        }
+        const mapping = new Map(), requests = []
+        preview.takes.forEach((row,i) => {
+          if (preview.duplicate[i] !== null) { mapping.set(row.id, preview.duplicate[i]); return }
+          const {id, reference, ...take} = row
+          const req = takes.add({...take, reference:null})
+          requests.push({req,row,take})
+          req.onsuccess = () => { mapping.set(id, req.result); added++ }
+        })
+        // This request runs after all add requests, within the same transaction.
+        const barrier = takes.count()
+        barrier.onsuccess = () => requests.forEach(({req,row,take}) => {
+          const record = {...take, id:req.result, reference:row.reference == null ? null : mapping.get(row.reference)}
+          takes.put(record); catalog.add(metadata(record))
+        })
+      }
+    })
+  }
+
   let active
   async function open(options = {}) {
     if (active) { active.focus(); return }
@@ -181,6 +352,8 @@
           <option value="1">1 — Needs practice</option><option value="2">2 — Getting there</option>
           <option value="3">3 — Satisfied</option></select></label>
         <label><input type="checkbox" class="milestone"> Keep this take as a milestone until I delete it</label>
+        <p class="trigger-reasons" role="status" aria-live="polite"></p>
+        <button data-action="keep-matched" hidden>Save matched take as milestone</button>
         <div class="row"><button data-action="save" disabled>Save take locally</button>
           <button data-action="discard" disabled>Discard preview</button>
           <button data-action="practice">Log practice and discard audio</button></div>
@@ -191,11 +364,11 @@
         <label>Show recordings <select class="filter"><option value="all">All recordings</option>
           <option value="current">Current prompt and skill</option><option value="milestone">Milestones</option>
           <option value="soon">Expiring within a week</option>
-          <option value="risk">Expired comparison sources</option></select></label>
+          <option value="risk">Expired sources</option></select></label>
         <label>Compare with an earlier take for the same prompt and skill
           <select class="preset"><option value="previous">Previous take</option><option value="first">First saved take</option>
             <option value="milestone">Previous milestone</option><option value="week">At least a week earlier</option>
-            <option value="month">At least 30 days earlier</option><option value="linked">Saved comparison</option></select></label>
+            <option value="month">30+ days earlier</option><option value="linked">Saved comparison</option></select></label>
         <div class="players" hidden><h4 tabindex="-1">Listen side by side</h4><div class="tracks"></div>
           <button data-action="clear">Close player</button></div>
         <ul class="list"></ul><button data-action="more" hidden>Show more recordings</button>
@@ -206,8 +379,31 @@
         <label>Keep routine takes for days <input class="days" type="number" min="1" max="3650" step="1"></label>
         <label>Maximum storage in MiB <input class="max" type="number" min="1" max="1000" step="1"></label>
         <label>Save rule <select class="rule"><option value="all">Every saved take</option>
-          <option value="first">First take per prompt and skill</option><option value="milestone">Milestones only</option></select></label>
+          <option value="first">First per prompt</option><option value="milestone">Milestones only</option></select></label>
+        <p>First per prompt keeps the first take for each prompt and skill combination.</p>
         <button data-action="settings" disabled>Apply retention settings</button>
+      </details>
+      <details><summary>Automatic milestone choices</summary>
+        <p id="voice-milestone-storage">Choose a starting preset or configure the rules independently. Matching takes will be saved automatically as protected milestones, using device storage until you delete them. This never starts the microphone or changes study results. You can turn this off or change criteria before recording.</p>
+        <label>Starting preset <select class="trigger-preset"><option value="custom">Custom</option><option value="assessment">Assessment</option><option value="achievement">Achievement</option><option value="combined">Combined</option><option value="off">Off</option></select></label>
+        <label><input type="checkbox" class="trigger-enabled" aria-describedby="voice-milestone-storage"> Automatically save matching takes as milestones</label>
+        <label><input type="checkbox" class="trigger-assessment"> First saved take per interval for the same prompt and skill</label>
+        <label>Interval in days <input class="trigger-days" type="number" min="1" max="3650" step="1"></label>
+        <label><input type="checkbox" class="trigger-achievement"> Improved self-rating for the same prompt and skill</label>
+        <label>Event <select class="trigger-event"><option value="any">Any</option><option value="unassisted">Unaided</option><option value="lesson">Lesson</option><option value="check">Check</option><option value="assisted">Assisted</option></select></label>
+        <label>Skill <select class="trigger-skill"><option value="any">Any</option><option value="speaking">Speaking</option><option value="listening">Listening</option><option value="reading">Reading</option><option value="writing">Writing</option></select></label>
+        <button data-action="trigger-settings">Apply milestone choices</button>
+      </details>
+      <details class="transfer"><summary>Personal recording archive</summary>
+        <p id="voice-archive-privacy">Optional and separate from profile backups. The archive contains unencrypted audio and labels. Keep it private. Nothing is transferred automatically.</p>
+        <h3>Select recordings to export</h3><div class="transfer-choices"></div>
+        <button data-action="transfer-preview">Preview selected recordings</button>
+        <div class="export-preview" hidden><p class="export-summary"></p><a class="export-link" aria-describedby="voice-archive-privacy" download="japanese-voice-archive.json">Download personal archive</a>
+          <details><summary>Copy archive text instead</summary><textarea class="export-text" readonly aria-label="Personal archive text"></textarea></details></div>
+        <h3>Import a personal archive</h3><label>Choose archive <input class="transfer-file" type="file" accept=".json,application/json"></label>
+        <label>Or paste archive text<textarea class="transfer-text" aria-label="Archive text"></textarea></label>
+        <button data-action="import-preview">Preview import</button>
+        <div class="import-preview" hidden><p class="import-summary"></p><button data-action="import-apply">Import selected archive</button><button data-action="import-cancel">Cancel import</button></div>
       </details>`
     document.body.append(dialog)
     active = dialog
@@ -220,7 +416,7 @@
     if (prompt) $('.filter').value = 'current'
 
     let db, rows = [], settings = defaults, closed = false, busy = false, capture, blob
-    let pageSize = 12, playback = 0
+    let pageSize = 12, playback = 0, archivePreview = null, archiveURL = null, transferVersion = 0, triggerDismissed = false, triggerApplied = false, matchedReasons = [], modelHeard = false
     function controls() {
       button('record').disabled = !!capture || busy
       // Android pauses for the permission dialog and clicks an enabled Stop.
@@ -229,7 +425,13 @@
       button('save').disabled = !db || !blob || busy || !!capture
       button('practice').disabled = !!capture || busy
       button('discard').disabled = !!capture || busy || $('.preview').hidden
+      $('.milestone').disabled = busy
+      $('.rating').disabled = busy
       button('settings').disabled = !db || busy || !!capture
+      button('trigger-settings').disabled = !db || busy || !!capture
+      button('keep-matched').disabled = !db || !blob || busy || !!capture
+      for (const name of ['transfer-preview','import-preview','import-apply']) button(name).disabled = !db || busy || !!capture
+      for (const el of dialog.querySelectorAll('.transfer-choices input')) el.disabled = busy || !!capture
       for (const el of dialog.querySelectorAll('.list button')) el.disabled = busy || !!capture
     }
     function release(audio) {
@@ -250,6 +452,11 @@
       blob = null
       $('.rating').value = ''
       $('.milestone').checked = false
+      $('.trigger-reasons').textContent = ''
+      button('keep-matched').hidden = true
+      triggerDismissed = false
+      triggerApplied = false
+      matchedReasons = []
       controls()
     }
     function stopTracks(session) {
@@ -288,6 +495,7 @@
       discard()
       clearPlayer()
       db?.close()
+      if (archiveURL) URL.revokeObjectURL(archiveURL)
       dialog.remove()
       active = null
     }
@@ -334,6 +542,7 @@
     }, true)
     button('clear').onclick = () => { clearPlayer(); $('.library').focus() }
     function render() {
+      invalidateExport()
       clearPlayer()
       const used = size(rows), plan = retention(rows, settings, Date.now())
       $('.usage').textContent = rows.length + ' saved · ' + rows.filter(r => r.milestone).length + ' milestones · ' +
@@ -341,7 +550,7 @@
       $('progress').max = settings.maxMB * MB
       $('progress').value = Math.min(used, settings.maxMB * MB)
       const warnings = []
-      if (plan.risk.length) warnings.push(plan.risk.length + ' expired recording(s) kept for milestone comparisons. Choose Expired comparison sources to review them.')
+      if (plan.risk.length) warnings.push('Expired comparison sources: ' + plan.risk.length + ' expired recording(s) kept for milestone comparisons. Choose Expired sources to review them.')
       if (plan.soon.length) warnings.push(plan.soon.length + ' routine take(s) expire within a week. Choose Expiring within a week to mark milestones before cleanup.')
       $('.risk').hidden = !warnings.length
       $('.risk').textContent = warnings.join(' ')
@@ -362,6 +571,7 @@
         const reference = rows.find(r => r.id === row.reference)
         const expires = new Date(row.created + settings.days * DAY).toLocaleDateString()
         label.textContent = describe(row) + (row.rating ? ' · Self-rating ' + row.rating + '/3' : '') +
+          (row.reasons?.length ? ' · ' + row.reasons.join('; ') : '') +
           (row.milestone ? ' · Milestone' : links.length ? ' · Kept for ' + links.length + ' milestone comparison(s)' : ' · Expires ' + expires) +
           (reference ? ' · Compared with ' + new Date(reference.created).toLocaleString() : '')
         actions.className = 'row'
@@ -393,6 +603,15 @@
         list.append(li)
       }
       button('more').hidden = visible.length <= pageSize
+      const choices = $('.transfer-choices')
+      choices.replaceChildren()
+      for (const row of rows) {
+        const label = document.createElement('label'), input = document.createElement('input')
+        input.type = 'checkbox'; input.value = row.id
+        input.onchange = invalidateExport
+        label.append(input, document.createTextNode(' ' + describe(row) + (row.milestone ? ' · Milestone' : '')))
+        choices.append(label)
+      }
       controls()
     }
     $('.filter').onchange = () => { pageSize = 12; render() }
@@ -407,7 +626,64 @@
       $('.days').value = settings.days
       $('.max').value = settings.maxMB
       $('.rule').value = settings.rule
+      const t=settings.triggers
+      $('.trigger-enabled').checked=t.enabled
+      $('.trigger-assessment').checked=t.assessment
+      $('.trigger-achievement').checked=t.achievement
+      $('.trigger-days').value=t.days
+      $('.trigger-event').value=t.event
+      $('.trigger-skill').value=t.skill
     }
+    $('.trigger-preset').onchange = () => {
+      const choice=$('.trigger-preset').value
+      if (choice==='custom') return
+      $('.trigger-enabled').checked=choice!=='off'
+      $('.trigger-assessment').checked=choice==='assessment'||choice==='combined'
+      $('.trigger-achievement').checked=choice==='achievement'||choice==='combined'
+    }
+    button('trigger-settings').onclick = async () => {
+      const days=$('.trigger-days')
+      const enabled=$('.trigger-enabled').checked
+      if (!days.value || !days.validity.valid) {
+        if (enabled) { status('Enter a whole interval from 1 to 3650 days.'); days.focus(); return }
+        days.value=settings.triggers.days
+      }
+      const triggers={enabled,assessment:$('.trigger-assessment').checked,
+        achievement:$('.trigger-achievement').checked,days:Number(days.value),event:$('.trigger-event').value,skill:$('.trigger-skill').value}
+      let changedElsewhere = false
+      const done = await commit(tx => {
+        if (enabled && settings.triggers.enabled && !tx.settings.triggers.enabled) {
+          changedElsewhere = true
+          return 'Automatic saving was turned off in another window. Review the settings before enabling it again.'
+        }
+        tx.settings.triggers = triggers
+        tx.preferences.put(tx.settings,'preferences')
+        return 'Milestone choices saved.'
+      }, 'Could not save milestone choices.')
+      if (!done) return
+      if (changedElsewhere) {
+        $('.trigger-preset').value = 'off'
+        fillSettings()
+      }
+      refreshTriggers()
+    }
+    function currentEvent() {
+      if (modelHeard) return 'assisted'
+      let event=options.event
+      try { if (typeof options.getEvent==='function') event=options.getEvent() } catch { event='' }
+      return ['lesson','check','assisted'].includes(event) ? event : ''
+    }
+    function refreshTriggers() {
+      matchedReasons = blob && settings.triggers?.enabled && !triggerDismissed
+        ? triggerReasons(rows, settings.triggers, {...result(), event:currentEvent()}, Date.now())
+        : []
+      $('.trigger-reasons').textContent=matchedReasons.length ? 'Matched for automatic milestone: '+matchedReasons.join('; ')+'.' : ''
+      if (matchedReasons.length) { if (!$('.milestone').checked) triggerApplied=true; $('.milestone').checked=true }
+      else if (triggerApplied) { $('.milestone').checked=false; triggerApplied=false }
+      button('keep-matched').hidden=!matchedReasons.length
+    }
+    $('.rating').onchange=()=>{ refreshTriggers(); maybeAutoSave() }
+    $('.milestone').onchange=()=>{ triggerApplied=false; if (!$('.milestone').checked) {triggerDismissed=true; refreshTriggers()} }
     async function commit(work, failure) {
       if (!db || busy || capture) return
       busy = true
@@ -422,6 +698,64 @@
         return true
       } catch { status(failure) }
       finally { busy = false; controls() }
+    }
+    function invalidateExport() {
+      transferVersion++
+      if (archiveURL) URL.revokeObjectURL(archiveURL)
+      archiveURL=null
+      $('.export-preview').hidden=true
+      $('.export-link').removeAttribute('href')
+      $('.export-text').value=''
+    }
+    function invalidateImport() { transferVersion++; archivePreview=null; $('.import-preview').hidden=true }
+    $('.transfer-file').onchange = invalidateImport
+    $('.transfer-text').oninput = invalidateImport
+    button('import-cancel').onclick = () => { invalidateImport(); status('Import cancelled. No recordings changed.') }
+    button('transfer-preview').onclick = async () => {
+      const ids=[...$('.transfer-choices').querySelectorAll('input:checked')].map(el=>Number(el.value))
+      if (!db || busy || capture) return
+      invalidateExport(); const version=transferVersion
+      busy=true; controls()
+      try {
+        const text=await makeArchive(db,ids)
+        if (closed || version!==transferVersion) return
+        archiveURL=URL.createObjectURL(new Blob([text],{type:'application/json'}))
+        $('.export-link').href=archiveURL
+        $('.export-text').value=text
+        $('.export-summary').textContent=ids.length + ' selected recording(s): ' + rows.filter(r=>ids.includes(r.id)).map(describe).join('; ') + '. The file is unencrypted; anyone with it can hear the audio.'
+        $('.export-preview').hidden=false
+        status('Preview ready. Choose Download personal archive or copy its text.')
+      } catch (error) { status(error.message || 'Could not prepare archive.') }
+      finally { busy=false; controls() }
+    }
+    button('import-preview').onclick = async () => {
+      if (!db || busy || capture) return
+      invalidateImport(); const version=transferVersion; busy=true; controls()
+      try {
+        const file=$('.transfer-file').files[0]
+        if (file && file.size >= maxArchiveBytes) throw Error('Archive must be smaller than 49 MiB.')
+        const text=file ? await file.text() : $('.transfer-text').value
+        const preview=await previewArchive(db,text)
+        if (closed || version!==transferVersion) return
+        archivePreview=preview
+        const duplicates=preview.duplicate.filter(x=>x!==null).length
+        $('.import-summary').textContent=preview.takes.length + ' recording(s): ' + preview.takes.map(describe).join('; ') + '. ' + duplicates + ' already present; ' + (preview.takes.length-duplicates) + ' to import. Existing recordings will not be replaced. Routine retention and storage limits apply; expired routine takes can be deleted when the library opens.'
+        $('.import-preview').hidden=false
+        status('Review the archive before importing.')
+      } catch (error) { status(error.message || 'Could not preview archive.') }
+      finally { busy=false; controls() }
+    }
+    button('import-apply').onclick = async () => {
+      if (!db || busy || capture || !archivePreview) return
+      if (!confirm('Import the recordings shown in this preview?')) return
+      busy=true; controls()
+      try {
+        const count=await restoreArchive(db,archivePreview)
+        invalidateImport()
+        const state=await update(db, tx => '')
+        if (!closed) { rows=state.rows.sort(newest); settings=state.settings; render(); status(count+' recording(s) imported. Duplicates were skipped.') }
+      } catch (error) { invalidateImport(); status(error.message || 'Import failed. No recordings were changed.') }
+      finally { busy=false; controls() }
     }
     async function modify(entry, action, prior) {
       const done = await commit(tx => {
@@ -472,7 +806,7 @@
     button('model').onclick = async () => {
       $('.preview').pause()
       clearPlayer()
-      try { await options.play() } catch { status('The model audio could not be played.') }
+      try { await options.play(); modelHeard=true; refreshTriggers() } catch { status('The model audio could not be played.') }
     }
     button('record').onclick = async () => {
       if (capture || busy) return
@@ -523,7 +857,9 @@
           $('.preview').src = URL.createObjectURL(blob)
           $('.preview').hidden = false
           controls()
+          refreshTriggers()
           status(db ? 'Recording ready. Listen before saving.' : 'Recording ready for preview. Local storage unavailable.')
+          maybeAutoSave()
         }
         recorder.start()
         discard()
@@ -536,6 +872,7 @@
     button('cancel').onclick = stop
     button('stop').onclick = stop
     button('discard').onclick = () => { discard(); status('Preview discarded.') }
+    button('keep-matched').onclick = () => { if ($('.milestone').checked) button('save').click() }
     const result = () => ({ prompt, skill, rating: $('.rating').value ? Number($('.rating').value) : null, milestone: $('.milestone').checked })
     function report(value, message) {
       try { options.onPractice?.(value); status(message) }
@@ -546,11 +883,28 @@
       discard()
       report(value, 'Practice noted without saving audio.')
     }
-    button('save').onclick = async () => {
+    function maybeAutoSave() {
+      if (!settings.triggers?.enabled || !blob || !matchedReasons.length || triggerDismissed || busy) return
+      // Wait for an optional rating when achievement is enabled, so one take can
+      // carry both reasons instead of creating two recordings.
+      if (settings.triggers.achievement && !$('.rating').value) return
+      saveTake(true)
+    }
+    button('save').onclick = () => saveTake(false)
+    async function saveTake(automatic) {
       if (!blob) return
-      const value = result(), take = { ...value, blob, created: Date.now() }
+      const take = { ...result(), event:currentEvent(), blob, created:Date.now() }
       let saved = false
       const done = await commit(tx => {
+        // Another tab can revoke consent, change filters or save a newer
+        // comparison while a preview is open. Decide under the write lock.
+        const triggers = tx.settings.triggers
+        take.reasons = take.milestone && !triggerDismissed
+          ? triggerReasons(tx.rows, triggers, take, take.created) : []
+        if (automatic && (closed || !take.reasons.length || (triggers.achievement && !take.rating))) {
+          return 'No automatic save. Review the current milestone choices and your preview.'
+        }
+        if (triggerApplied && !take.reasons.length) take.milestone = false
         const why = reason(tx.rows, tx.settings, take)
         if (why) return why
         tx.add(take)
@@ -559,7 +913,12 @@
       }, 'Could not save. Browser storage may be full or unavailable.')
       if (done && saved) {
         discard()
-        report(value, 'Recording saved locally.')
+        status(automatic ? 'Matching milestone saved locally. Delete it from the recording library if you do not want to keep it.' : 'Recording saved locally.')
+      }
+      if (done && !saved) {
+        $('.trigger-preset').value = settings.triggers.enabled ? 'custom' : 'off'
+        fillSettings()
+        refreshTriggers()
       }
     }
     controls()
@@ -581,6 +940,6 @@
       controls()
     }
   }
-  window.Voice = { open, _test: { settingsFor, expired, size, reason, defaults, DAY, MB, comparison, retention, metadata, microphoneError } }
+  window.Voice = { open, _test: { settingsFor, expired, size, reason, defaults, DAY, MB, comparison, retention, metadata, microphoneError, triggerReasons, makeArchive, parseArchive, previewArchive, restoreArchive } }
 })()
 

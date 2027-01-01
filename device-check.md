@@ -67,7 +67,7 @@ personal data. Keep networking off before the first launch. Run
 `python -I device-probe.py --html` to print a local report with a synthetic
 two-line Japanese test card. Capture the card as an image for the following checks.
 
-1. Open **Study tools → Import material → Photo**. Select the card and compare
+1. Open **Tools → Import material → Photo**. Select the card and compare
    both recognized lines with the source. Edit a reading and confirm the
    correction survives saving and reopening the list.
 2. Try a blank image, a rotated card, cancellation and retry. Confirm existing
@@ -75,9 +75,71 @@ two-line Japanese test card. Capture the card as an image for the following chec
    API 26 or 27 to exercise the older image decoder.
 3. Try the first recording with microphone permission denied and then granted.
    Verify playback, expiry and protected milestones. Reopen lessons offline.
-4. Check a same-identity signed upgrade against a disposable profile with prior
-   progress. Verify the paused activity, review dates and experimental records.
-   Keep a recoverable copy.
 
 Collect timing and correction counts during ordinary imports. No separate
 speed study is required to offer photo reading.
+
+### Save and reopen a personal recording archive
+
+These manual checks need separate approval for the device, installation,
+microphone and test files. Use two disposable profiles, A and B, with a
+private local folder accessible to the tester. Keep networking off. Use only
+made-up phrases and an authorized test voice. The recording archive contains
+unencrypted audio and labels. Profile backups and encrypted progress files
+leave voice takes behind.
+
+1. In profile A, open a speaking prompt and choose **Record and compare**.
+   Use **Record → Stop recording → Save take locally** for two short takes of
+   the same prompt. Mark the second
+   as a milestone and choose **Keep comparison**. Save a third, distinct take
+   to leave out of the archive.
+2. Open **Personal recording archive**. Select the milestone alone and choose
+   **Preview selected recordings**. Expect a request for its comparison
+   source. Include that source, preview again and check the two labels and
+   count. The selection limit is 32 MiB of audio.
+3. Choose **Download personal archive**. Cancel Android’s system file picker
+   and check for **Save cancelled.** The original takes must still play.
+   Retry, choose a local destination in the Storage Access Framework picker
+   and wait for **File saved.** Check that the new JSON file has a nonzero
+   size. Keep the original takes while verifying its contents.
+4. If the test setup supports a provider that can reject a write, use it for
+   a separate save. Expect **Save failed. Discard any incomplete file and try
+   again.** Keep the earlier good copy. Remove only the incomplete test file
+   if authorized, then retry with a writable destination and verify the new
+   file. Record this case as pending if you cannot induce a failure safely.
+5. In profile B, open **Tools → Recordings → Personal recording archive →
+   Choose archive** and cancel the picker. Check that the library stays
+   empty. Select the saved file and choose **Preview import**. Expect two
+   additions and zero matches. Choose **Cancel import** and verify the count
+   stays at zero. Preview again, choose **Import selected archive** and
+   confirm.
+6. Reopen the library. Use **Listen** to check both takes. Select **Saved
+   comparison** and choose **Compare** on the milestone. Verify the excluded take is
+   absent. Preview the same file again. Expect two matches and zero additions.
+   Choose **Cancel import**.
+
+### Restore progress across an Android course update
+
+Use two separately approved, installable releases with the same package and
+signing identity and different course versions. Choose a source release that
+records the course version on paused activities. Use two independently
+updatable test installations so the original stays available for comparison.
+A signed upgrade needs its own authorization.
+
+1. Record synthetic progress, review dates and any test experiment history.
+   Pause at a listening question with **Save and close**. Use **Tools → Back
+   up or transfer → Export backup → Download JSON** and save a private copy
+   outside the installation. Keep the original profile available.
+2. On the matching release in the second disposable profile, choose **Preview
+   a backup file** under **Back up or transfer**. Check **Compare profiles**
+   for the expected lists, course attempts and paused lesson. **Discard
+   preview** must leave the destination unchanged. Preview again, select
+   **Replace my current profile with this backup**, then **Restore and
+   reload**. Verify the saved progress and paused question.
+3. After the authorized in-place update of the second profile, check the
+   same history and dates offline. Reopen the paused question. Confirm the
+   course version warning appears and **Tools → Offline downloads** identifies
+   the required version. **Read instead** should record assisted reading
+   without a listening score. Resume the original listening check on the
+   matching release in the first profile. Keep the backup until comparison
+   is complete.

@@ -13,6 +13,16 @@
   const levels = {unknown:'Follow my course', new:'New learner', some:'Returning', upper:'Experienced'}
   const rules = {optional:'Optional', sample:'One correct', full:'All prompts', retain:'All + delayed review'}
   const wordSkills = {reading:'Reading', listening:'Listening', production:'Unaided production', context:'Use in context'}
+  const prepOptions = {default:'Use my usual setting', first:'Words first', section:'Section only'}
+  const benefit = {
+    'kana reading':'Reading these characters will help you decode new words.',
+    'kana spelling':'Write the sounds from memory to practise choosing the right characters.',
+    reading:'Practise getting the meaning from written Japanese.',
+    writing:'Produce the Japanese yourself to practise recall.',
+    listening:'Listen before reading to practise recognising the sounds.',
+    grammar:'Compare the choices to see how the pattern changes the meaning.',
+    practice:'Choose a pattern that fits the situation.'
+  }
   const choose = (items, value, fallback) => Object.hasOwn(items,value) ? value : fallback
   const link = (path, label, style='secondary') =>
     `<button type="button" class="${style}" data-path="${path}">${esc(label)}</button>`
@@ -30,6 +40,7 @@
       level:choose(levels,saved.level,choose(levels,course.level,'unknown')),
       words:choose(wordSkills,saved.words,'reading'),
       prep:saved.prep !== false,
+      lessonPrep:saved.lessonPrep || {},
       targets
     }
   }
@@ -57,9 +68,10 @@
     const right = checked.filter(e => e.verdict === 'correct').length
     const misses = checked.length - right
     const target = rule === 'sample' ? 1 : group.length
-    const due = rule === 'retain' && checked.some(e => e.due && e.due <= Date.now())
+    const due = rule === 'retain' && checked.find(e => e.due && e.due <= Date.now())
+    const review = checked.find(e => e.verdict === 'incorrect') || due
     const gap = rule !== 'optional' && (misses > 0 || right < target || due)
-    return {right, misses, target, gap, due, total:group.length,
+    return {right, misses, target, gap:!!gap, due:!!due, retryKey:review?.key, total:group.length,
       held:checked.filter(e => e.delayed && e.verdict === 'correct').length}
   }
 
@@ -136,9 +148,9 @@
     if (skill) {
       const score = row.scores[skill]
       const message = score.misses ? 'Retry '+score.misses+' missed '+(score.misses === 1 ? 'prompt.' : 'prompts.') :
-        score.due ? 'A delayed check is due. Use Review on the course home.' :
+        score.due ? 'A delayed check is due. Try it before reopening the section.' :
         'Answer '+(score.target-score.right)+' more correctly without help.'
-      reasons.push(skills[skill]+' · '+score.right+' of '+score.total+' correct. '+message)
+      reasons.push(skills[skill]+' · '+score.right+' of '+score.total+' correct. '+message, benefit[skill])
     } else reasons.push('Practise this section at your own pace.')
     return {row,reason:reasons.join(' ')}
   }
@@ -152,10 +164,11 @@
     if (['kana','ink','roma'].includes(e.mode) && ['text','both','audio'].includes(e.cue)) return 'production'
   }
 
-  function vocabulary(row, data, log, skill) {
-    const lesson = row.pack.id.match(/^(?:lesson|extension)-(\d+)$/)?.[1] || (row.pack.id === 'kanji' ? 3 : 0)
-    if (!lesson) return
-    const prefix = 'genki3-'+(Number(lesson)-1)+'-'
+  function lessonNumber(row) {
+    return Number(row.pack.id.match(/^(?:lesson|extension)-(\d+)$/)?.[1]) || (row.pack.id === 'kanji' ? 3 : 0)
+  }
+  function vocabulary(row, data, log, skill, lesson) {
+    const prefix = 'genki3-'+(lesson-1)+'-'
     const material = [row.unit.example, ...row.unit.questions.flatMap(q => [q.prompt,q.audio,...(q.answers || [])])]
       .filter(Boolean).join('\n').normalize('NFC')
     const groups = []
@@ -212,11 +225,20 @@
         <p>Change your targets or revisit a section for practice.</p><div class="actions">
         ${review ? link(unitPath(review),'Revisit '+review.unit.title) : ''}${settings}</div></section>`
     }
-    const prep = prefs.prep ? vocabulary(row,data,log,prefs.words) : undefined
+    const lesson = lessonNumber(row)
+    const order = choose(prepOptions,prefs.lessonPrep[lesson],'default')
+    const includeWords = order === 'first' || (order === 'default' && prefs.prep)
+    const prep = lesson && includeWords ? vocabulary(row,data,log,prefs.words,lesson) : undefined
     const names = prep?.gaps.slice(0,4).map(w => esc(w[0])).join('　')
-    const first = names && prefs.goal === 'words'
+    const first = names && (order === 'first' || prefs.goal === 'words')
     const unit = link(unitPath(row),'Open section',first ? 'secondary' : 'primary')
     const words = names ? link('words/'+prep.i,'Prepare '+prep.list.name,first ? 'primary' : 'secondary') : ''
+    const checks = row.gaps.map(skill => {
+      const score = row.scores[skill]
+      if (!score.retryKey) return ''
+      return link('reviewPrompt/'+row.i+'/'+row.n+'/'+score.retryKey.split('/')[2],
+        (score.misses ? 'Retry ' : 'Review ')+skills[skill])
+    }).join('')
     const scores = Object.entries(row.scores).map(([skill,s]) => {
       const rule = prefs.targets[skill]
       const status = rule === 'optional' ? 'optional' : s.misses ? s.misses+' missed' :
@@ -229,8 +251,9 @@
       ${heading}<h2 id="guide-next">${esc(row.pack.title)} · ${esc(row.unit.title)}</h2>
       <p>${esc(reason)}</p>
       ${names ? `<div class="chart"><b>${wordSkills[prefs.words]} · ${prep.gaps.length} of ${prep.matches.length} matching words to check</b>
-        <span lang="ja">${names}</span></div>` : ''}
-      <div class="actions">${first ? words+unit : unit+words}${settings}</div>
+        <span lang="ja">${names}</span>
+        <p>Check these words first so you can focus on the sentence pattern.</p></div>` : ''}
+      <div class="actions">${first ? words+checks+unit : checks+unit+words}${settings}</div>
       <details><summary>Why this step?</summary>
         <p>${levels[prefs.level]} · Latest independent result per prompt</p>
         <ul>${scores}</ul>
@@ -239,11 +262,13 @@
       </details></section>`
   }
 
-  function open({data,save,refresh}) {
+  function open({data,units=[],save,refresh}) {
     const previous = document.querySelector('dialog.guidance[open]')
     if (previous) return previous
     const dialog = document.createElement('dialog')
     const prefs = preferences(data.course || {})
+    const lessons = [...new Set((typeof units === 'function' ? units() : units).map(lessonNumber).filter(Boolean))]
+    lessons.sort((a,b) => a-b)
     const select = (name,label,options,value) => `<label>${label}<select name="${name}">${Object.entries(options)
       .map(([id,title]) => `<option value="${id}"${value === id ? ' selected' : ''}>${title}</option>`).join('')}</select></label>`
     dialog.className = 'guidance'
@@ -274,6 +299,10 @@
         <label class="choice"><input type="checkbox" name="prep" ${prefs.prep ? 'checked' : ''}>Suggest vocabulary before a section</label>
         ${select('words','Check each matching word for',wordSkills,prefs.words)}
         <small>One independent success per word in the selected skill. A later miss puts it back on the list.</small>
+        ${lessons.length ? `<details><summary>Change the order by lesson</summary>
+          <p>Words first highlights matching vocabulary before grammar and practice. Section only hides the word suggestion for that lesson. You can always open the section directly.</p>
+          <div class="targets">${lessons.map(n => select('prep-'+n,'Lesson '+n,prepOptions,prefs.lessonPrep[n] || 'default')).join('')}</div>
+        </details>` : ''}
       </fieldset>
       <p role="alert" class="bad"></p>
       <div class="actions"><button type="submit" class="primary">Save my path</button>
@@ -293,8 +322,14 @@
       const targets = Object.fromEntries(Object.keys(skills).map(k => [k,values.get(k)]))
       const course = data.course ??= {}
       const prior = course.guidance
+      const lessonPrep = {...prefs.lessonPrep}
+      for (const n of lessons) {
+        const order = choose(prepOptions,values.get('prep-'+n),'default')
+        if (order === 'default') delete lessonPrep[n]
+        else lessonPrep[n] = order
+      }
       course.guidance = {goal:values.get('goal'),level:values.get('level'),
-        words:values.get('words'),prep:values.has('prep'),targets}
+        words:values.get('words'),prep:values.has('prep'),targets,lessonPrep}
       busy = true
       for (const field of form.elements) field.disabled = true
       try {

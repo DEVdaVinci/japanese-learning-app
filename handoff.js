@@ -263,7 +263,7 @@
     return removed
   }
 
-  // Use the app's revision protocol. Never touch recovery.*, research or settings.
+  // Use the app's revision protocol. Keep recovery records and consent local.
   // Keep crypto, permission requests and folder I/O outside IDB transactions.
   function access(db, mode, visit) {
     return new Promise((resolve, reject) => {
@@ -373,6 +373,25 @@
     return !ctx.data.run && !ctx.data.course?.session && !ctx.data.course?.assessment &&
       !document.querySelector('dialog[open]:not(#jla-handoff)') && !document.hidden
   }
+  // Reflections refer to positions in the local histories. Merge keeps the
+  // original row objects for retained actions, even when timestamps coincide.
+  // A replacement has its own result and must never inherit the old note.
+  function reindexResearch(research, original, merged, course) {
+    if (!research || original === merged) return
+    const actions = research.actions?.filter(a => !!a.course === course && !a.orphaned) || []
+    if (actions.length) {
+      const positions = new Map()
+      merged.forEach((row, index) => positions.set(row, index))
+      for (const action of actions) {
+        const index = positions.get(original[action.index])
+        if (index === undefined) action.orphaned = true
+        else action.index = index
+      }
+    }
+    // Imported activity is historical. Only future local study can trigger capture.
+    const cursor = course ? 'courseIndex' : 'batchEnd'
+    if (research.enabled === true || research[cursor] != null) research[cursor] = merged.length
+  }
   async function apply(ctx, source, receive, decisions = []) {
     const {data, db} = ctx
     check(canApply(ctx), 'Finish the active lesson and close other panels before adding progress.')
@@ -391,11 +410,14 @@
     }
     const beforeCourse = c => json([c?.events, c?.completed])
     const baseline = courseChanged && beforeCourse(local.course)
+    const previousEvents = local.course?.events
     const history = new Map(source.history)
     if (decisions.length) local.handoffProfile ??= encode(random(18))
     const additions = structuredClone(receive)
     const resolved = resolve(local, source.log, history, decisions, additions)
     const next = merge(local, resolved, additions)
+    reindexResearch(local.research, previousEvents, local.course?.events, true)
+    reindexResearch(local.research, source.log, next, false)
     const refresh = practiceChanged && typeof practiceIndex === 'function' &&
       typeof historyIndex !== 'undefined' && typeof log !== 'undefined' && ctx.log === log
     const index = refresh && practiceIndex(next)
@@ -407,6 +429,7 @@
       await access(db, 'readwrite', (current, events, state, practice) => {
         check(canApply(ctx) && data.revision === revision && json(current) === json(source.stored) &&
           json(events) === json(source.log) && json(ctx.log) === json(events) &&
+          json(data.research) === json(source.local.research) &&
           (!practiceChanged || json(data.sessions) === json(local.sessions)) &&
           (!courseChanged || baseline === beforeCourse(data.course)), stale)
         if (decisions.length) state.put({profile:local.handoffProfile, history}, 'handoff.variants')
@@ -421,6 +444,8 @@
       })
       check(data.revision === revision, 'Progress committed. Reload before continuing.')
       data.revision = local.revision
+      if (local.research && (previousEvents !== local.course?.events || source.log !== next))
+        data.research = local.research
       if (decisions.length) data.handoffProfile = local.handoffProfile
       if (courseChanged) {
         data.course.completed = local.course.completed

@@ -121,15 +121,18 @@
     const amount=(name,label,min,max)=>`<label>${label} <input data-config="${name}" type="number" min="${min}" max="${max}" value="${settings[name]}"></label>`
     return heading('Study preferences','Learning goals')+card(
       choose('order','Path',{book:'Follow GENKI',kana:'Both scripts first'})+
-      choose('script','Input',{system:'Device keyboard',board:'Built-in keyboard',roman:'Rōmaji conversion',avoid:'Offer recognition instead of typing'})+
-      '<p>For Japanese typing, add Japanese under your device’s keyboard languages. Try gakkou → がっこう. On a computer, choose Japanese input and enable hiragana. You can change methods during a task.</p>'+
+      choose('script','Input',{system:'Device keyboard',board:'Built-in keyboard',roman:'Rōmaji conversion',avoid:'Recognition'})+
+      '<p>Recognition lets you choose a kana answer instead of typing it. For Japanese typing, add Japanese under your device’s keyboard languages. Try gakkou → がっこう. On a computer, choose Japanese input and enable hiragana. You can change methods during a task.</p>'+
       toggle('typing','Include spelling in the kana recommendation')+
       amount('threshold','Readiness %',50,100)+amount('interval','Delayed verification in days',1,365)+
       amount('maxDays','Longest review interval in days',1,730)+
-      choose('policy','Correction',{adaptive:'Adaptive',uniform:'Same interval for every miss',manual:'Let me request a retry'})+
-      amount('retries','Extra attempts after a miss',0,5)+toggle('mix','Include ungraded free response practice')+toggle('feedback','Explain corrections immediately')+
-      choose('source','Example audio',{native:'Recorded example first',device:'Local Japanese voice first',clips:'Recordings only'})+
-      choose('listen','Listening checks',{all:'Allow on-device speech',recorded:'Require a recording'})+
+      choose('policy','Correction',{adaptive:'Adaptive',uniform:'Fixed interval',manual:'Manual retry'})+
+      amount('retries','Extra attempts after a miss',0,5)+toggle('mix','Add an original sentence at the end of practice')+
+      toggle('selfCheck','Offer personal ratings on ungraded answers')+
+      '<p>For a free response, choose Compare instead. Original sentences and personal ratings stay separate from grades and review dates.</p>'+toggle('feedback','Explain corrections immediately')+
+      choose('source','Example audio',{native:'Recording first',device:'Device first',clips:'Clips only'})+
+      choose('listen','Listening checks',{all:'Local speech',recorded:'Clip required'})+
+      '<p>Device first prefers a local Japanese voice. Clips only and Clip required use the original recordings when available. Local speech also allows downloaded synthetic examples and speech from your device.</p>'+
       '<p>These settings apply to future attempts. Original experiment results are preserved.</p>')
   }
   function report(){
@@ -216,6 +219,7 @@
     const limits=s.settings
     s.session={queue:queue.map(q=>({...q,choices:q.choices?shuffled(q.choices):null})),pos:0,
       kind,unit,at:now,started:now,results:[],mode:limits.script,grade:null,elapsed:0,active:now,version:1}
+    if(window.Packs?.version)s.session.courseVersion=window.Packs.version
     tab='session'
     setPrompt()
   }
@@ -242,6 +246,9 @@
     if(run&&current()?.skill==='listening'&&!run.grade&&!run.text){run.source='';save()}
     if(node)node.textContent='Playback unavailable. Choose “Read instead” to practise without a listening score.'
   }
+  function needsPack(run){
+    return !!(run?.courseVersion&&window.Packs?.version&&run.courseVersion!==window.Packs.version)
+  }
   function sound(text,assessment=false){
     stopAudio()
     const id=playId
@@ -253,6 +260,10 @@
     const node=document.getElementById('soundNote')
     const session=s.session
     const prompt=current()
+    if(assessment&&needsPack(session)){
+      if(node)node.textContent='This saved activity requires course '+session.courseVersion+'. Check Offline downloads in Tools.'
+      return
+    }
     function confirmSource(source,label){
       if(id!==playId)return
       if(node)node.textContent=label
@@ -303,6 +314,7 @@
     const defer=independent&&s.pos+1<s.queue.length
     const useChoice=!!q.choices||spelling&&s.mode==='avoid'
     const audio=q.skill==='listening'
+    const missing=audio&&needsPack(s)&&!s.text&&!info
     const bank=q.choices||(useChoice?s.alternatives:[])
     const script=q.script||'hiragana'
     const english=q.skill==='reading'||q.skill==='kana reading'
@@ -325,13 +337,13 @@
         <p>${esc(info.reason)} ${esc(q.feedback)}</p><small>${esc(info.rationale||'')}</small>
         ${state().settings.feedback===false?'</details>':''}</div>
         <div class="actions">${act('next','Continue','primary')}${act('modelAudio','Hear the model')}${info.verified?act('dispute','Flag this grade'):''}
-        ${!info.verified&&(info.original||state().settings.mix)?act('selfCheck','Optional self-check'):''}
+        ${!info.verified&&(state().settings.selfCheck??info.original)?act('selfCheck','Optional self-check'):''}
         ${s.kind==='Lesson'&&info.verdict==='incorrect'&&state().settings.policy==='manual'&&!info.requestedRetry&&(q.retryCount||0)<state().settings.retries?act('retry','Add another attempt'):''}</div>`:''
     return heading(q.skill,s.kind==='Placement'?'Skill check':s.kind==='Test out'?'Independent check':q.skill==='reading'||q.skill==='writing'?'Japanese practice':q.section)+card(`
       <div class="line"><small>Step ${s.pos+1} of ${s.queue.length}</small>${act('pauseCourse','Save and close')}</div>
       <progress max="${s.queue.length}" value="${s.pos+1}"></progress>
       <div class="task">${esc(q.prompt)}</div>
-      ${audio&&!info?'<div class="actions">'+act('audio','Play Japanese','primary')+act('showText','Read instead')+'</div>':''}
+      ${missing?'<p role="status">This listening check needs course '+esc(s.courseVersion)+'. Save and close to check Offline downloads in Tools. Reading the transcript gives practice only.</p>'+act('showText','Read instead'):audio&&!info&&!s.text?'<div class="actions">'+act('audio','Play Japanese','primary')+act('showText','Read instead')+'</div>':''}
       <p id="soundNote" role="status">${s.source?esc(s.source):''}</p>
       ${s.text?'<div lang="ja" class="chart">'+esc(q.audio)+'</div>':''}
       ${result||controls}
@@ -374,7 +386,7 @@
     const at=Date.now()
     const attempt=StrictGrade.check({answers:q.answers,complete:!!(q.complete||q.choices||s.alternatives),skill:q.skill,script:q.script},input)
     if(kind==='pass')Object.assign(attempt,{verdict:'skipped',close:false,reason:'No result for this check.'})
-    if(kind!=='pass'&&(kind==='model'||q.free||q.skill==='speaking'||(q.skill==='listening'&&(!s.source||s.source==='error'||!s.text&&!s.plays))))
+    if(kind!=='pass'&&(kind==='model'||q.free||q.skill==='speaking'||(q.skill==='listening'&&(!s.source||s.source==='error'||!s.text&&(!s.plays||needsPack(s))))))
       Object.assign(attempt,{verdict:'unverified',close:false,reason:'Ungraded practice.'})
     const skill=s.text?'reading':s.alternatives?'recognition':q.skill
     const evidenceKey=q.key+(s.text?'/reading':s.alternatives?'/recognition':'')
@@ -471,7 +483,12 @@
     if(['path','assess','timetable','report','tools','options'].includes(key))tab=key
     else if(key==='pack'){which=+id;tab='pack'}
     else if(key==='unit'||key==='recommended')openSection(+id,+idx)
-    else if(key==='words'||key==='vocab'){
+    else if(key==='reviewPrompt'){
+      const pack=packs()[+id]
+      const target=pack&&items.find(x=>x.key===pack.id+'/'+idx+'/'+action.split('/')[3])
+      if(!target||window.Followup?.reserved(target)){message='This question is unavailable for focused review.';return}
+      begin([target],'Focused review')
+    }else if(key==='words'||key==='vocab'){
       if(run)pause()
       if(key==='words'){data.selected=+id;data.count=data.lists[data.selected].words.length}
       screen='today'
@@ -487,7 +504,7 @@
       // A new written form can replace the equivalent skill only.
       // Keep every other independent check, including listening, in the queue.
       const forms=new Map((variants||[]).map(task=>[task.key,task]))
-      const queue=unitItems.filter(x=>!/^Delayed/i.test(x.prompt)&&(!check||!['speaking','writing'].includes(x.skill)))
+      const queue=unitItems.filter(x=>!window.Followup?.reserved(x)&&!/^Delayed/i.test(x.prompt)&&(!check||!['speaking','writing'].includes(x.skill)))
       if(check)queue.forEach((q,i)=>{if(forms.has(q.key))queue[i]=forms.get(q.key)})
       if(!check&&s.settings.mix)queue.push({skill:'writing',prompt:'Apply this pattern in an original sentence.',answers:[unit.unit.example],feedback:unit.unit.explain,key:unit.key+'/free',unit:unit.key,section:unit.unit.title,free:true})
       begin(check?shuffled(queue):queue,check?'Test out':'Lesson',unit.key)
@@ -502,12 +519,12 @@
     }else if(key==='due'){
         const checks=due().flatMap(e=>{
         const original=items.find(q=>q.key===e.key.replace(/\/(?:alternate|reading|recognition)$/,''))
-        if(!original)return []
+        if(!original||window.Followup?.reserved(original))return []
         if(e.key.endsWith('/reading'))return [{...original,transcript:true}]
         return [e.key===original.key?original:{...original,forceChoice:true}]
       })
       begin(checks,'Delayed review')
-    }else if(key==='ear')begin(shuffled(items.filter(q=>q.skill==='listening'&&q.audio)).slice(0,5),'Listening')
+    }else if(key==='ear')begin(shuffled(items.filter(q=>q.skill==='listening'&&q.audio&&!window.Followup?.reserved(q))).slice(0,5),'Listening')
     else if(key==='resume')tab='session'
     else if(key==='end')finish()
     else if(key==='pauseCourse'){
@@ -537,7 +554,8 @@
     }
     else if(key==='modelAudio'){sound(q.audio||q.answers[0]);return false}
     else if(key==='record'){
-      Voice.open({prompt:q.prompt,example:q.answers[0],skill:q.skill,play:()=>sound(q.answers[0]),onPractice:()=>{if(current()===q){run.assisted=true;save()}}})
+      const getEvent=()=>run.assisted||q.assisted?'assisted':run.kind==='Lesson'?'lesson':'check'
+      Voice.open({prompt:q.prompt,example:q.answers[0],skill:q.skill,event:getEvent(),getEvent,play:()=>sound(q.answers[0]),onPractice:()=>{if(current()===q){run.assisted=true;save()}}})
       return false
     }else if(key==='dispute'){
       const e=run.grade
@@ -558,6 +576,7 @@
       run.results[run.results.length-1]=e
       run.queue=run.queue.filter((other,n)=>n<=run.pos||other.key!==q.key||!other.assisted)
     }else if(key==='selfCheck'){
+      if(!run?.grade||run.grade.verified||!(s.settings.selfCheck??run.grade.original))return false
       run.grade.selfChecked=true
       run.grade.rating=confirm('Does your answer meet the aim of this exercise? OK for yes, Cancel for unsure.')?'yes':'unsure'
       run.grade.ratedAt=Date.now()

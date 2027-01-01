@@ -52,7 +52,7 @@ let claimed = false
 let restarted = false
 const self = {
   registration: {scope:root},
-  clients: {claim() { claimed = true }},
+  clients: {claim() { claimed = true }, async matchAll() { return [{url:root}] }},
   skipWaiting() { restarted = true },
   addEventListener(type, handler) { events[type] = handler }
 }
@@ -175,6 +175,8 @@ async function test() {
   const update = await send('updates')
   assert.equal(update.available, '42.0.0')
   assert.equal(update.version, full.version)
+  assert.match((await send('reinstall', false, {version:'41.0.0'})).error, /41\.0\.0/)
+  assert.deepEqual(await send('status'), full)
   const next = source
   source = next.slice(0, next.lastIndexOf('<script'))
   assert.match((await send('save', true)).error, /Incomplete course page/)
@@ -209,7 +211,47 @@ async function test() {
   assert((await send('save', false)).error)
   mapping = mapSource
   assert.deepEqual(await send('status'), full)
-  const small = await send('save', false)
+  const staged = await send('save', false)
+  assert.equal(staged.version, full.version)
+  assert.equal(staged.pending, update.available)
+  assert.equal(staged.audio, full.audio)
+  assert.equal(stores.size, 3)
+  await dispatch('activate')
+  offline = true
+  assert.equal(await (await read('')).text(), html)
+  assert.equal(await (await read(lessonClip)).text(), recording)
+  assert.match((await send('restart', false, {version:'0.0.0'})).error, /version/)
+  assert.deepEqual(await send('status'), staged)
+  const active = await vm.runInContext('current()', context)
+  const pending = active.pending
+  const target = await caches.open(pending.name)
+  // Simulate a legacy page requesting its downloads dialog. A regular
+  // fetch, a missing script or changed staged bytes must keep the old copy.
+  const workerDb = await caches.open(vm.runInContext('catalog', context))
+  const key = vm.runInContext('record', context)
+  const legacy = {...active,version:'0.5.1',pending:{...pending,version:'0.5.2'}}
+  await workerDb.put(key, Response.json(legacy))
+  const script = root + 'install.js'
+  const original = await caches.open(active.name)
+  const priorScript = await original.match(script)
+  const bridge = await target.match(script)
+  await original.put(script, new Response('legacy fixture'))
+  const dialogScript = () => dispatch('fetch', {request:{method:'GET', url:script, headers:new Headers(), destination:'script'}})
+  assert.equal(await (await read('install.js')).text(), 'legacy fixture')
+  assert.equal(await (await dialogScript()).text(), await bridge.clone().text())
+  await target.put(script, new Response('changed bridge'))
+  assert.equal(await (await dialogScript()).text(), 'legacy fixture')
+  await target.delete(script)
+  assert.equal(await (await dialogScript()).text(), 'legacy fixture')
+  await target.put(script, bridge)
+  await original.put(script, priorScript)
+  await workerDb.put(key, Response.json(active))
+  const file = await target.match(root + 'study.js')
+  await target.delete(root + 'study.js')
+  assert.match((await send('restart', false, {version:update.available})).error, /Missing study.js/)
+  assert.equal(await (await read('index.html')).text(), html)
+  await target.put(root + 'study.js', file)
+  const small = await send('restart', false, {version:update.available})
   assert.equal(small.version, update.available)
   assert.equal(small.lessons, full.lessons + 1)
   assert.equal(small.audio, 0)

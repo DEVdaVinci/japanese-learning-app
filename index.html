@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
+<meta name="course-version" content="0.5.2">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Japanese Learning App</title>
 <link rel="manifest" href="app.webmanifest">
@@ -2277,7 +2278,7 @@ function render(focus=true){
                correction,summary,paused}
   const screenBody=pages[screen]()
   app.innerHTML=topBar()+`<main class="${data.run?'focus':''}">${screenBody}</main>
-    <footer><span>Saved on this device</span><span>Japanese Learning App · 0.5.1</span></footer>`
+    <footer><span>Saved on this device</span><span>Japanese Learning App · 0.5.2</span></footer>`
   if(screen==='course')Study.bind()
   if(focus){
     const h=app.querySelector('h1')
@@ -2529,6 +2530,7 @@ app.textContent='Opening your study history…'
 <script src="grading.js"></script>
 <script src="course.js"></script>
 <script src="kana.js"></script>
+<script src="document-save.js"></script>
 <script src="recovery.js"></script>
 <script src="startup-recover.js"></script>
 <script src="import-outcomes.js"></script>

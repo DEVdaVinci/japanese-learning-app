@@ -7,6 +7,27 @@
   let dialog
   let working = false
   let restartNeeded = false
+  // The legacy page has no course-version meta tag. Its footer is rendered
+  // after this script loads, so resolve its version when the dialog opens.
+  function courseVersion() {
+    return document.querySelector('meta[name="course-version"]')?.content ||
+      document.querySelector('footer')?.textContent.match(/·\s*(\d+\.\d+\.\d+)/)?.[1]
+  }
+
+  function requiredVersion() {
+    const version = courseVersion()
+    return [data.course?.session, data.course?.assessment].find(activity =>
+      /^\d+\.\d+\.\d+$/.test(activity?.courseVersion) && activity.courseVersion !== version)?.courseVersion
+  }
+
+  function activityInProgress() {
+    const version = courseVersion()
+    const course = data.course
+    const local = [course?.session, course?.assessment].some(activity =>
+      activity && (!activity.courseVersion || activity.courseVersion === version))
+    return !!(data.run || local || data.research?.trials?.some(trial =>
+      !trial.stopped && trial.end > Date.now() && trial.items.some(item => !item.test)))
+  }
 
   function register() {
     const result = navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' })
@@ -122,7 +143,7 @@
       return
     }
     const status = await request(reg.active, 'status')
-    if (!status.automatic || status.firstMissing || status.selected.includes(id)) return
+    if (!status.automatic || status.pending || status.firstMissing || status.selected.includes(id)) return
     const lesson = lessonChoices().get(id)
     if (!lesson) return
     const space = await navigator.storage?.estimate?.()
@@ -165,6 +186,9 @@
         <div class="line"><span class="kicker">On this device</span><button id="pack-close" autofocus>Close</button></div>
         <h2 id="pack-title">Offline packs</h2>
         <p id="pack-status" role="status"></p>
+        <p id="pack-activity" hidden></p>
+        <p id="pack-required" hidden></p>
+        <button class="secondary" id="pack-reinstall" hidden>Reinstall required course</button>
         <dl id="pack-count" hidden>
           <div><dt>Course version</dt><dd id="pack-version"></dd></div>
           <div><dt>Course files</dt><dd id="pack-files"></dd></div>
@@ -191,8 +215,9 @@
             <button class="secondary" id="pack-check">Check cache</button>
             <button class="secondary" id="pack-updates">Check for updates</button>
             <button class="secondary" id="pack-restart" hidden>Restart app</button>
+            <button class="secondary" id="pack-later" hidden>Use current version</button>
           </div>
-          <p class="small">Saving replaces the previous pack and removes unselected recordings. Restart after saving to load updates.</p>
+          <p class="small">Saving removes unselected recordings. A new course stays separate until you restart. Earlier progress stays on this device.</p>
           <div class="actions"><button class="secondary" id="pack-install" hidden>Install app</button></div>
           <p class="small" id="pack-tip">To install, use your browser’s Install app or Add to Home Screen option when available. Clearing site data removes offline files and study history.</p>
         </div>`
@@ -201,6 +226,13 @@
     const get = id => dialog.querySelector('#pack-' + id)
     get('close').onclick = () => dialog.close()
     dialog.showModal()
+    const required = requiredVersion()
+    get('required').hidden = !required
+    if (required) {
+      get('required').textContent = 'A saved activity needs course ' + required + '. ' + (packaged
+        ? 'Use the matching Android release on the original device. Keep your backup until you finish.'
+        : 'Reinstall that version if this site still offers it, or resume on the original device. Other lessons and your saved history remain available.')
+    }
     if (packaged || !supported) {
       get('status').textContent = packaged
         ? 'Lessons and recordings are included in the Android app. Install an app update to get a new course.'
@@ -238,18 +270,30 @@
       get('install').hidden = true
       try { await event.prompt() } catch { get('status').textContent = 'Use the browser menu to install.' }
     }
-    get('restart').onclick = async () => {
-      const reg = await registration
-      if (!reg.waiting) return location.reload()
-      navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), {once:true})
-      reg.waiting.postMessage({action:'restart'})
+    let installed
+    get('later').onclick = () => dialog.close()
+    get('restart').onclick = () => inspect('restart')
+    get('reinstall').onclick = () => inspect('reinstall')
+
+    function removingAudio() {
+      if (full.checked || !installed?.audio) return false
+      return installed.withAudio || installed.selected?.some(id => !custom.checked || !boxes.get(id)?.checked)
     }
 
     async function inspect(action) {
       if (working) return
+      const restore = action === 'reinstall'
+      const save = action === 'save' || restore
+      const restart = action === 'restart'
+      if (!restore && save && removingAudio()) {
+        if (activityInProgress()) {
+          get('status').textContent = 'This change could remove recordings needed by an unfinished activity. Finish it first to keep its audio available.'
+          return
+        }
+        if (!confirm('Remove unselected recordings from this device? Listening to them again will require a connection.')) return
+      }
       working = true
-      const save = action === 'save'
-      const controls = dialog.querySelectorAll('fieldset, #pack-save, #pack-check, #pack-restart, #pack-updates')
+      const controls = dialog.querySelectorAll('fieldset, #pack-save, #pack-check, #pack-restart, #pack-updates, #pack-reinstall')
       controls.forEach(control => control.disabled = true)
       get('status').textContent = save ? 'Downloading the latest course…' : 'Checking offline files…'
       try {
@@ -258,17 +302,32 @@
         await waitForInstall(reg)
         const worker = reg.waiting || reg.active
         if (!worker) throw Error('Offline setup failed. Reconnect and try again.')
+        if (restart) {
+          await nextWrite
+          if (!ready || busy || activityInProgress()) throw Error('Finish your activity before restarting the course.')
+          await request(worker, 'restart', {version:installed.pending})
+          if (worker.state === 'activated') location.reload()
+          else navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), {once:true})
+          return
+        }
         const selection = {}
         if (custom.checked) {
           for (const [id, box] of boxes) {
             if (box.checked) selection[id] = choices.get(id).paths
           }
         }
-        const result = await request(worker, action, {
+        const result = await request(worker, action, restore ? {version:required} : {
           withAudio:full.checked, selection, automatic:custom.checked && get('auto').checked
         })
-        restartNeeded ||= save || !!reg.waiting
-        get('restart').hidden = !restartNeeded
+        installed = result
+        restartNeeded = !!result.pending || !!reg.waiting
+        const paused = activityInProgress()
+        get('restart').hidden = !restartNeeded || paused
+        get('later').hidden = !restartNeeded
+        get('reinstall').hidden = !required || !!result.pending
+        if (required) get('reinstall').textContent = 'Reinstall version ' + required
+        get('activity').hidden = !restartNeeded || !paused
+        get('activity').textContent = 'An unfinished activity uses the current questions, scoring rules and recordings. Finish it or end the experiment to enable Restart app.'
         get('count').hidden = !!result.missing
         if (result.missing) {
           get('status').textContent = 'No offline files found. Save a pack to study offline.'
@@ -291,22 +350,26 @@
         get('examples').hidden = !result.examples
         get('synthetic').textContent = result.synthetic + '/' + result.examples
         get('status').textContent = complete
-          ? (restartNeeded ? 'Pack saved. Restart when you finish your session.' :
+          ? (result.pending ? 'Version ' + result.pending + ' is saved. You’re using ' + result.version + ' until you restart.' :
+            restartNeeded ? 'Pack saved. Restart when you finish your session.' :
+            save ? 'Pack saved. Your audio choices are ready offline.' :
             result.withAudio ? 'Lessons and audio are ready offline.' :
             selected.length ? 'Lessons and selected audio are ready offline.' : 'Lessons are ready offline. Audio files need a connection.')
           : 'Missing ' + result.firstMissing + '. Save the pack again while online to repair it.'
-        if (action === 'updates' && complete && !reg.waiting) {
+        if (action === 'updates' && complete && !restartNeeded) {
           get('status').textContent = result.available === result.version
             ? 'The saved course is up to date.'
             : 'Version ' + result.available + ' is available. Save the pack to update.'
         }
       } catch (error) {
-        get('status').textContent = /version/i.test(error.message)
+        get('status').textContent = restart || /version/i.test(error.message)
           ? error.message
           : error.message + ' Check your connection and storage, then retry.'
         if (!(await registration.catch(() => null))?.active) registration = register()
       } finally {
         controls.forEach(control => control.disabled = false)
+        get('save').disabled = !!installed?.pending
+        dialog.querySelector('fieldset').disabled = !!installed?.pending
         working = false
       }
     }
@@ -315,5 +378,5 @@
     get('updates').onclick = () => inspect('updates')
     inspect('status')
   }
-  window.Packs = { open, upcoming }
+  window.Packs = { open, upcoming, get version() { return courseVersion() } }
 })()

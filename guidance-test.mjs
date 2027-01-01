@@ -63,8 +63,28 @@ test('a verified miss reopens a completed skill and assisted retries cannot hide
   }
   assert.match(view(state),/data-path="unit\/0\/0"/)
   assert.match(view(state),/1 missed/)
+  assert.match(view(state),/data-path="reviewPrompt\/0\/0\/1">Retry Reading/)
   course.events.push(result(second,{at:7}))
+  assert.doesNotMatch(view(state),/data-path="reviewPrompt/)
   assert.match(view(state),/data-path="unit\/0\/1"/)
+})
+
+test('focused review keeps the original prompt index and ignores assisted, alternate and optional evidence', () => {
+  const state = fixture([pack('greetings',['reading']),pack('lesson-1',['grammar'],['reading','listening','grammar','writing'])])
+  const {course} = state.data
+  course.start = 'lesson-1/1'
+  course.guidance = {targets:{reading:'optional',listening:'retain',grammar:'full',writing:'optional'}}
+  const [, ,reading,audio,grammar,writing] = state.questions
+  course.events.push(result(reading,{verdict:'incorrect'}),result(audio,{due:1}),
+    result(grammar,{verdict:'incorrect',choice:true}),result(writing,{verdict:'incorrect'}),
+    result(grammar,{at:2,assisted:true}),result(audio,{at:2,key:audio.key+'/reading',skill:'reading'}))
+  const card = view(state)
+  assert.match(card,/data-path="reviewPrompt\/1\/1\/1">Review Listening/)
+  assert.match(card,/data-path="reviewPrompt\/1\/1\/2">Retry Grammar choices/)
+  assert.doesNotMatch(card,/data-path="reviewPrompt\/1\/1\/[03]"/)
+  course.events.push(result(grammar,{at:3,choice:true,formId:'v1/'+grammar.key}),
+    result(audio,{at:3,delayed:true,due:Date.now()+86400000}))
+  assert.match(view(state),/No open sections/)
 })
 
 test('optional checks, prompt coverage and delayed review progress separately', () => {
@@ -179,18 +199,45 @@ test('word prep respects exact senses, histories, the goal skill and escaped tex
   assert.doesNotMatch(view(state),/data-path="words/)
 })
 
+test('vocabulary order is independent per lesson and respects word mastery, pins and skips', () => {
+  const state = fixture([pack('lesson-1',['grammar']),pack('lesson-2',['grammar'])])
+  const word = ['がくせい','student']
+  for (const row of state.units) row.unit.example = 'がくせいです'
+  state.data.lists = [0,1].map(n => ({id:'genki3-'+n+'-0',name:'List '+n,words:[word]}))
+  const {course} = state.data
+  course.guidance = {prep:false,lessonPrep:{1:'first',2:'section'}}
+  const first = view(state)
+  assert.match(first,/class="primary" data-path="words\/0"/)
+  assert.match(first,/data-path="unit\/0\/0"/)
+  assert.match(first,/focus on the sentence pattern/)
+  state.log.push({key:keyFor(word),kind:'meaning',at:1,ok:true})
+  assert.doesNotMatch(view(state),/data-path="words\//)
+  state.log.push({key:keyFor(word),kind:'meaning',at:2,ok:false})
+  assert.match(view(state),/data-path="words\/0"/)
+  course.overrides.push('lesson-1/0')
+  course.guidance.prep = true
+  course.guidance.goal = 'words'
+  assert.doesNotMatch(view(state),/data-path="words\//)
+  course.guidance.lessonPrep[2] = 'default'
+  assert.match(view(state),/data-path="words\/1"/)
+  course.start = 'lesson-2/0'
+  course.overrides = []
+  assert.match(view(state),/data-path="words\/1"/)
+})
+
 test('settings save once, restore prior values on failure, and refresh only after persistence', async () => {
-  const {data} = two()
+  const {data,units} = two()
   const form = {elements:[{}],querySelector:() => ({})}
   const dialog = {querySelector:() => form,setAttribute(){},showModal(){},close(){this.closed=true}}
   context.document = {querySelector:() => null,createElement:() => dialog,body:{append(){}}}
   context.FormData = class extends Map {
-    constructor(){super([['goal','reading'],['level','new'],['words','production'],['reading','full']])}
+    constructor(){super([['goal','reading'],['level','new'],['words','production'],['reading','full'],['prep-1','first']])}
   }
   let calls = 0, updates = 0
   const save = async () => {if (++calls === 1) throw Error('write failed')}
-  open({data,save,refresh:() => updates++})
+  open({data,units,save,refresh:() => updates++})
   assert.match(dialog.innerHTML,/aria|<legend>/)
+  assert.equal(dialog.innerHTML.match(/name="prep-1"/g).length,1)
   const submit = () => form.onsubmit({preventDefault(){}})
   await submit()
   assert.equal(data.course.guidance,undefined)
@@ -201,4 +248,5 @@ test('settings save once, restore prior values on failure, and refresh only afte
   assert.equal(dialog.closed,true)
   assert.equal(data.course.guidance.targets.reading,'full')
   assert.equal(data.course.guidance.prep,false)
+  assert.deepEqual({...data.course.guidance.lessonPrep},{1:'first'})
 })

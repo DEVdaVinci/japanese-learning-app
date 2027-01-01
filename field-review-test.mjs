@@ -120,4 +120,58 @@ assert.match(preview, /Next check opens/)
 assert(!preview.includes(variant.prompt))
 assert(!preview.includes(variant.feedback))
 assert(!preview.includes(variant.answers[0]))
+
+// Exercise the real course controller. A shuffle that puts reserved items
+// first exposes even one stray listening cue without repeated random trials.
+const listeners = {}
+const controller = vm.createContext({
+  Date:clock, day, data:{}, ready:true, busy:false, screen:'course',
+  app:{
+    addEventListener:(type,fn)=>{ listeners[type]=fn },
+    querySelectorAll:()=>['reading','listening','writing','grammar','practice'].map(value=>({value}))
+  },
+  document:{getElementById:id=>id==='level'?{value:'unknown'}:null},
+  save:async()=>{}, render:()=>{}, marker:String, escapeText:String, option:()=>'',
+  shuffled:values=>[...values].sort((a,b)=>Number(Followup.reserved(b))-Number(Followup.reserved(a)))
+})
+controller.window = controller
+for (const file of ['course.js','kana.js','grading.js','practical.js','course-fixes.js','answer-repairs.js',
+  'placement.js','field-review.js','testout.js','study.js']) {
+  vm.runInContext(readFileSync(new URL(file, import.meta.url), 'utf8'), controller, {filename:file})
+}
+const packs = [...controller.Kana.charts,...controller.Course,...controller.FieldTasks]
+async function launch(path, events=[]) {
+  controller.data={}
+  await click('path')
+  controller.data.course.events=events
+  await click(path)
+  return Array.from(controller.data.course.session?.queue || [])
+}
+async function click(path) {
+  listeners.click({target:{closest:()=>({dataset:{path}})}})
+  await new Promise(resolve=>setImmediate(resolve))
+}
+const held = new Set(variants.map(q=>q.key))
+function checkOrdinary(questions,path) {
+  assert(questions.length,path+' needs eligible questions')
+  for (const q of questions) assert(!held.has(q.key) && !Followup.reserved(q),path+' exposed '+q.key)
+}
+assert.equal(variants.filter(q=>q.skill==='listening').length,3)
+const audioDrill = await launch('ear')
+assert.equal(audioDrill.length,5)
+assert(audioDrill.every(q=>q.skill==='listening' && q.audio))
+checkOrdinary(audioDrill,'ear')
+for (const mode of ['short','full']) checkOrdinary(await launch(mode),mode)
+const fieldIndex = packs.findIndex(p=>p.id===pick.chapter)
+assert.notEqual(fieldIndex,-1)
+for (const route of ['start','testout']) {
+  await launch('unit/'+fieldIndex+'/0')
+  await click(route)
+  checkOrdinary(controller.data.course.session.queue,route)
+}
+const focused = q=>'reviewPrompt/'+fieldIndex+'/0/'+q.key.split('/').at(-1)
+assert.deepEqual((await launch(focused(hear))).map(q=>q.key),[hear.key])
+assert.deepEqual(await launch(focused(nextHear)),[])
+assert.deepEqual(await launch('followup'),[])
+assert.deepEqual((await launch('followup',[heard])).map(q=>q.key),[nextHear.key])
 console.log('Follow-up checks passed for all 69 fresh variants, timing, evidence and chapter reports.')

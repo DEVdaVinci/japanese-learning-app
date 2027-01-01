@@ -4,9 +4,9 @@
   const day = 86400000
   const skills = { meaning: 'Choose the meaning', kana: 'Type the kana' }
   const modes = { practice: 'Practice', assessment: 'Assessment' }
-  const priorities = { mixed: 'Adaptive mix', due: 'Due for a delayed check', misses: 'Last answer missed', fresh: 'No score yet', new: 'New to the lab' }
+  const priorities = { mixed: 'Adaptive mix', due: 'Due for a delayed check', misses: 'Last answer missed', fresh: 'No score yet', new: 'No recorded word contact' }
   const steps = [{ rate: 0.75, plays: 3 }, { rate: 0.9, plays: 2 }, { rate: 1, plays: 1 }]
-  const paces = { auto: 'Adapt to my answers', 0: 'Slow · 3 plays at 0.75×', 1: 'Steady · 2 plays at 0.9×', 2: 'Natural · 1 play at 1×' }
+  const paces = { auto: 'Adapt to my answers', 0: 'Slow · 3 plays at 0.75×', 1: 'Steady · 2 plays at 0.9×', 2: 'Original · 1 play at 1×' }
   const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
   const kana = value => value.normalize('NFKC').trim().replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 96))
 
@@ -63,7 +63,45 @@
     return latest
   }
 
-  // An interrupted prompt or work on the other skill restarts the lab's delay.
+  // A shared reading can have different glosses in imported lists. Match the
+  // bundled spelling, and distinguish word contact from hearing this recording.
+  function exposure(clips, data, practice) {
+    const ids = new Map(clips.map(({id,word}) => [kana(word[0]),id]))
+    const valid = new Set(ids.values())
+    const words = {}, recordings = {}
+    function include(id, at, recorded) {
+      if (!valid.has(id) || !Number.isFinite(at) || at <= 0) return
+      words[id] = Math.max(words[id] || 0,at)
+      if (recorded) recordings[id] = Math.max(recordings[id] || 0,at)
+    }
+    function identify(value) {
+      if (typeof value === 'string') {
+        try { value = JSON.parse(value) } catch { return }
+      }
+      if (Array.isArray(value) && typeof value[0] === 'string') return ids.get(kana(value[0]))
+    }
+    for (const [id,at] of Object.entries(data.ear?.contacts || {})) {
+      include(id,at,true)
+    }
+    for (const event of data.ear?.events || []) include(event.id,event.at,true)
+    for (const entry of data.playbackLog || []) {
+      // A confirmed start counts even if the app was closed before completion.
+      if (!entry || !['started','completed','interrupted','failed'].includes(entry.status)) continue
+      include(identify(entry?.word),entry?.startedAt,entry?.lang === 'ja' && entry.source === 'recording')
+    }
+    for (const events of [practice, data.previews, data.abilities?.events]) {
+      for (const event of events || []) {
+        const id = identify(event?.key ?? event?.word)
+        include(id,event?.at,event?.lang === 'ja' && event.source === 'recording')
+        for (const play of event?.plays || []) {
+          include(id,play.at,play.lang === 'ja' && play.source === 'recording')
+        }
+      }
+    }
+    return {words,recordings}
+  }
+
+  // An interrupted prompt or work on the other skill restarts the delay.
   function dueAt(previous, contact) {
     return previous ? Math.max(previous.at, contact || 0) + day : null
   }
@@ -101,16 +139,22 @@
       id: item.id, at, skill, mode, ok, level: stage, rates: rates.slice(),
       extra: rates.length > steps[stage].plays || rates.some(rate => rate < steps[stage].rate),
       support: assisted ? 'assisted' : 'single',
-      delayed: mode === 'assessment' && due !== null && started >= due
+      delayed: mode === 'assessment' && due !== null && started >= due,
+      priorWord: round.priorWord, priorClip: round.priorClip
     }
   }
 
   function summary(events) {
     const rows = new Map()
     for (const e of events) {
-      const key = [e.skill, e.mode, e.support].join('/')
+      const known = typeof e.priorWord === 'boolean' && typeof e.priorClip === 'boolean'
+      const familiarity = !known ? 'legacy' : e.priorClip ? 'clip' : e.priorWord ? 'word' : 'first'
+      const rates = Array.isArray(e.rates) && e.rates.length ? e.rates.join('×, ') + '×' : 'Speed unknown'
+      const key = [e.skill, e.mode, e.support, familiarity, rates].join('/')
       if (!rows.has(key)) rows.set(key, { skill: e.skill, mode: e.mode, support: e.support, n: 0, hits: 0, delayed: 0, retained: 0 })
       const row = rows.get(key)
+      row.familiarity = familiarity
+      row.rates = rates
       row.n++
       if (e.ok) row.hits++
       if (e.delayed) {
@@ -145,9 +189,67 @@
     const assigned = !prior && data.sessions?.find(s => s.trial?.items.some(item => item.key === key))
     if ((prior || assigned) && typeof pending !== 'undefined') {
       pending.push({ at, key, word, kind: 'listening', ms: 0, method: prior?.method ?? assigned.method,
-        repeated: true, plays: [{ lang: 'ja', at }] })
+        repeated: true, plays: [{ lang: 'ja', at, source: 'recording' }] })
     } else {
-      ;(data.previews ??= []).push({ at, key, lang: 'ja' })
+      ;(data.previews ??= []).push({ at, key, lang: 'ja', source: 'recording' })
+    }
+  }
+
+  // Personal models never enter the shared course bank, listening queue or profile.
+  function personalPrompts(lists) {
+    const prompts = new Map()
+    for (const list of lists) {
+      if (list.id?.startsWith('genki3-')) continue
+      for (const word of list.words) {
+        const [ja,en] = word
+        if (!ja.trim() || !en.trim()) continue
+        prompts.set(JSON.stringify([ja,en]), ja + ' · ' + en)
+      }
+    }
+    return prompts
+  }
+
+  // The clip library is shared by installations that restore a different study
+  // profile. Require the exact pair in both lists before changing eligibility.
+  // Never copy this temporary scheduling overlay into recorded result fields.
+  function scheduledContacts(clips, prompts, words, privateStarts) {
+    const times = {...words}
+    for (const {id,word} of clips) {
+      const key = JSON.stringify(word.slice(0,2))
+      const at = privateStarts.get(key)
+      if (prompts.has(key) && Number.isFinite(at) && at > 0) times[id] = Math.max(times[id] || 0,at)
+    }
+    return times
+  }
+
+  function referenceStore(operation) {
+    return new Promise((resolve,reject) => {
+      let blocked = false
+      const request = indexedDB.open('jla-personal-references',1)
+      request.onupgradeneeded = () => request.result.createObjectStore('clips')
+      request.onerror = request.onblocked = () => {
+        blocked = true
+        reject(Error('Reference storage unavailable'))
+      }
+      request.onsuccess = () => {
+        const db = request.result
+        if (blocked) return db.close()
+        const tx = db.transaction('clips','readwrite')
+        db.close()
+        const store = tx.objectStore('clips')
+        let result
+        try { result = operation(store) }
+        catch (error) { tx.abort(); reject(error); return }
+        tx.oncomplete = () => resolve(result.result)
+        tx.onabort = () => reject(tx.error)
+      }
+    })
+  }
+
+  function checkFile(file) {
+    if (!file || file.size < 1 || file.size > 4 * 1024 * 1024 ||
+        !(file.type === 'audio/mpeg' || !file.type && /\.mp3$/i.test(file.name))) {
+      throw Error('Choose one nonempty MP3 up to 4 MiB.')
     }
   }
 
@@ -157,6 +259,21 @@
     const clips = catalog(genki, nativeReadings)
     const pools = sources(clips, data.lists ?? [])
     const lab = data.ear ??= { events: [], contacts: {} }
+    const prior = exposure(clips, data, typeof log === 'undefined' ? [] : log)
+    const personal = personalPrompts(data.lists || [])
+    const privateStarts = new Map()
+    const schedule = () => scheduledContacts(clips,personal,prior.words,privateStarts)
+    let loadingHistory = true
+    referenceStore(store => store.getAll()).then(rows => {
+      for (const row of rows) {
+        if (personal.has(row.key)) privateStarts.set(row.key,row.last)
+      }
+    }).catch(() => {
+      if (dialog.open) $('.status').textContent = 'Personal playback history unavailable. Prior exposure may be incomplete.'
+    }).finally(() => {
+      loadingHistory = false
+      if (dialog.open && $('[name=source]')) update()
+    })
     const dialog = document.createElement('dialog')
     dialog.className = 'ear'
     dialog.setAttribute('aria-labelledby', 'ear-title')
@@ -219,24 +336,179 @@
         <div class="pair">${field('priority', 'Priority', priorities, priority)}${field('pace', 'Practice pace', paces, pace)}</div>
         <div class="sound"><strong class="count" role="status"></strong><p class="description"></p>
           ${button('start', 'Start listening', 'primary')}</div>
-        <small>Offline fallback · No listening model is loaded. The adaptive mix puts due words first, then misses, unscored words and older scores. “New” means no prior lab playback in either skill.</small>
+        <small>Start with meanings, then type kana. After 24 hours, choose Assessment and Due for a delayed check. Each word has one bundled recording. Voice, accent and speaking style are unlabelled. Speed changes playback only.</small>
+        <small>The adaptive mix puts due words first, then misses, unscored words and older scores. Word history includes study, previews and confirmed playback on this profile.</small>
         <small>Playback starts count as study contacts or previews for lesson checks. Only completed answers count toward listening scores. Typed answers appear in this round’s feedback and stay out of the saved results.</small>
-        <details><summary>Listening results · all sources</summary>${report()}</details>`
+        <details><summary>Listening results · all sources</summary>${report()}</details>
+        ${button('references','Personal audio practice')}`
       update()
       $('[name=source]').focus()
     }
+    function references() {
+      stop()
+      const prompts = personal
+      panel.innerHTML = `<h3>Personal audio practice</h3>
+        <p>Choose a word from your own lists and an MP3 you have permission to use. Check the match by ear. The voice, accent and answer are unverified. This practice earns no score.</p>
+        <small>Previewing is temporary. Saving keeps this prompt, audio and playback history separately on this device, even after switching or restoring study profiles. Anyone using this installation or browser profile can hear them. Profile backups, research exports and transfers exclude them. Remove each clip below to delete its history.</small>
+        <div class="references"></div>
+        <details><summary>Saved personal clips</summary><div class="stored"></div></details>
+        ${button('setup','Back to listening lab')}`
+      const area = $('.references')
+      const stored = $('.stored')
+      if (!prompts.size) area.textContent = 'Add a personal vocabulary list first. You can still remove saved clips below.'
+      else {
+        area.innerHTML = `${field('prompt','Japanese and meaning',[...prompts.values()],0)}
+          <label>Local MP3 · up to 4 MiB<input type="file" accept="audio/mpeg"></label>
+          <div class="preview"></div>
+          <label><input type="checkbox" name="keep"> I have permission to keep this recording on this device.</label>
+          ${button('keep','Save this clip locally')}`
+      }
+      const keys = [...prompts.keys()]
+      let preview, file, binding, version = 0, record
+      function clear() {
+        version++
+        stop()
+        if (preview) URL.revokeObjectURL(preview)
+        preview = file = binding = record = null
+        if (area.querySelector('input')) {
+          area.querySelector('input[type=file]').value = ''
+          area.querySelector('[name=keep]').checked = false
+          area.querySelector('.preview').replaceChildren()
+          area.querySelector('[data-act=keep]').disabled = true
+        }
+      }
+      const prompt = () => keys[Number(area.querySelector('select').value)]
+      function show(key, blob, saved) {
+        clear()
+        binding = key
+        file = blob
+        record = saved || {key, blob, starts:0}
+        preview = URL.createObjectURL(blob)
+        const chosen = area.querySelector('.preview')
+        chosen.innerHTML = `<p>Unverified personal clip · ${escape(prompts.get(key))}</p>
+          ${field('speed','Playback speed',{original:'Original · 1×',slow:'Adjusted · 0.75×'},'original')}
+          ${button('preview','Play personal clip')}${button('silence','Stop playback')}`
+      }
+      function notice(text) { if (panel.contains(stored)) $('.status').textContent = text }
+      async function refresh() {
+        try {
+          const saved = await referenceStore(store => store.getAll())
+          if (!panel.contains(stored)) return
+          stored.replaceChildren()
+          if (!saved.length) stored.textContent = 'No personal clips saved.'
+          for (const {key,starts,last,rate} of saved) {
+            const row = document.createElement('div')
+            const caption = prompts.get(key)
+            row.innerHTML = `<p>${escape(caption || 'Clip without a matching prompt · '+(stored.children.length+1))}</p>
+              ${caption ? `<small>${starts} playback starts${last ? ' · Latest '+new Date(last).toLocaleString()+' · '+rate+'×' : ''}</small>` : ''}
+              ${caption ? button('load','Use saved clip') : ''}${button('remove','Remove clip')}`
+            row.onclick = async e => {
+              if (e.target.dataset.act === 'remove' && confirm('Remove this saved clip permanently?')) {
+                try {
+                  if (binding === key) clear()
+                  await referenceStore(store => store.delete(key))
+                  privateStarts.delete(key)
+                  if (dialog.open && $('[name=source]')) update()
+                  notice('Saved clip removed.')
+                  await refresh()
+                } catch { notice('Could not remove this clip.') }
+              } else if (e.target.dataset.act === 'load') {
+                clear()
+                area.querySelector('select').value = keys.indexOf(key)
+                const requested = version
+                try {
+                  const saved = await referenceStore(store => store.get(key))
+                  if (panel.contains(stored) && requested === version && saved) show(key,saved.blob,saved)
+                  if (!saved) notice('Clip removed. Reopen personal practice to refresh.')
+                } catch { notice('Could not open this clip.') }
+              }
+            }
+            stored.append(row)
+          }
+        } catch { stored.textContent = 'Local storage unavailable. You can still practise for this visit.' }
+      }
+      if (prompts.size) {
+        clear()
+        area.onchange = e => {
+          notice('')
+          if (e.target.name === 'prompt') clear()
+          if (e.target.name === 'speed') stop()
+          if (e.target.type === 'file') {
+            const chosen = e.target.files[0]
+            clear()
+            try { checkFile(chosen); show(prompt(),chosen.slice(0,chosen.size,'audio/mpeg')) }
+            catch (error) { notice(error.message) }
+          }
+          area.querySelector('[data-act=keep]').disabled = !file || !area.querySelector('[name=keep]').checked
+        }
+        area.onclick = async e => {
+          const action = e.target.dataset.act
+          if (!file || binding !== prompt()) return
+          if (action === 'silence') stop()
+          if (action === 'preview') {
+            stop()
+            const player = audio = new Audio(preview)
+            player.playbackRate = area.querySelector('[name=speed]').value === 'slow' ? 0.75 : 1
+            player.onended = () => { if (audio === player) stop() }
+            player.onerror = () => {
+              if (audio !== player) return
+              stop()
+              notice('Unable to play this clip. Try a different MP3.')
+            }
+            try { await player.play() } catch { player.onerror?.(); return }
+            if (audio !== player) return
+            const at = Date.now(), rate = player.playbackRate
+            privateStarts.set(binding,at)
+            record.starts++
+            record.last = at
+            record.rate = rate
+            if (record.id) {
+              const {key,id} = record
+              try {
+                await referenceStore(store => {
+                  const read = store.get(key)
+                  read.onsuccess = () => {
+                    const saved = read.result
+                    // A concurrent remove or replacement must win over a late playback.
+                    if (saved?.id === id) store.put({...saved,starts:saved.starts+1,last:at,rate},key)
+                  }
+                  return read
+                })
+                await refresh()
+              } catch { notice('Playback started. Could not update local history.') }
+            }
+          }
+          if (action === 'keep' && area.querySelector('[name=keep]').checked) {
+            if (!confirm('Save or replace the local clip for '+prompts.get(binding)+'?')) return
+            const key = binding, blob = file
+            try {
+              const saved = {...record,id:crypto.randomUUID()}
+              await referenceStore(store => store.put(saved,key))
+              if (file === blob) clear()
+              notice('Personal clip saved locally.')
+              await refresh()
+            } catch { notice('Unable to save. Check local storage and try again.') }
+          }
+        }
+      }
+      refresh()
+      return clear
+    }
     function report() {
       const rows = summary(lab.events)
+      const labels = { first: 'No earlier word contact logged', word: 'Prior word contact · no confirmed clip',
+        clip: 'Previously played recording', legacy: 'Earlier result · prior contact unknown' }
       const requested = Object.keys(lab.contacts).length
       const scored = new Set(lab.events.map(event => event.id)).size
       return `<p>${requested} distinct recordings contacted · ${scored} scored across both skills</p>` +
         rows.map(row => `<div class="report"><strong>${skills[row.skill]} · ${modes[row.mode]}</strong>
-        <p>${row.support === 'single' ? 'One play at 1×' : 'Slower or repeated'} · ${row.hits}/${row.n} correct</p>
+        <p>${labels[row.familiarity]} · ${row.hits}/${row.n} correct</p>
+        <p>${row.support === 'single' ? 'One play at 1×' : 'Slower or repeated · ' + escape(row.rates)}</p>
         ${row.mode === 'assessment' ? `<small>Delayed subset · ${row.retained}/${row.delayed} correct</small>` : ''}</div>`).join('') +
-        `<p>${rows.length ? '' : 'No answers yet. '}Delayed assessments start at least 24 hours after a score for this skill and the last lab contact for that word. Study outside the lab may intervene.</p>`
+        `<p>${rows.length ? '' : 'No answers yet. '}New delayed checks require 24 hours since both the last score in this skill and the latest logged word contact. Older results used lab history alone. Interrupted starts reset the wait and receive no score. Earlier history can be incomplete.</p>`
     }
     function available() {
-      return queue(pools[sourceIndex].items, history(lab.events, skill), lab.contacts, priority, Date.now())
+      return queue(pools[sourceIndex].items, history(lab.events, skill), schedule(), priority, Date.now())
     }
     function update() {
       sourceIndex = Number($('[name=source]').value)
@@ -249,7 +521,8 @@
       let count = n ? n + ' eligible · up to 6 per round' : 'No matches. Change the source or priority.'
       if (!n && priority === 'due') {
         const latest = history(lab.events, skill)
-        const times = pools[sourceIndex].items.map(({ id }) => dueAt(latest.get(id), lab.contacts[id])).filter(at => at !== null)
+        const timesByWord = schedule()
+        const times = pools[sourceIndex].items.map(({ id }) => dueAt(latest.get(id), timesByWord[id])).filter(at => at !== null)
         count = times.length ? 'Next check · ' + new Date(Math.min(...times)).toLocaleString()
           : 'Answer a word in this skill first. Delayed checks open after 24 hours.'
       }
@@ -261,7 +534,7 @@
           : paces[pace] + ' for every word. Repeat or slow down before answering.'
       }
       $('.description').textContent = description
-      $('[data-act=start]').disabled = !n
+      $('[data-act=start]').disabled = loadingHistory || !n
     }
     function start() {
       const items = available().slice(0, 6)
@@ -277,7 +550,8 @@
       const stage = level(previous, mode, pace)
       const { rate, plays } = steps[stage]
       Object.assign(round, { item, stage, rates: [], started: null, answered: false,
-        due: dueAt(previous, lab.contacts[item.id]), options: skill === 'meaning' ? choices(item, clips) : [] })
+        priorWord: prior.words[item.id] != null, priorClip: prior.recordings[item.id] != null,
+        due: dueAt(previous, prior.words[item.id]), options: skill === 'meaning' ? choices(item, clips) : [] })
       panel.innerHTML = `<div class="band"><span class="kicker">${modes[mode]} · ${round.results.length + 1} of ${round.items.length}</span>
         ${button('end', 'End round')}</div>
         <h3>${skills[skill]}</h3>
@@ -288,6 +562,7 @@
       $('[data-act=play]').focus()
     }
     function play(rate, remaining) {
+      if (audio || failed || !round || round.answered) return
       const current = round
       const playButton = $('[data-act=play]')
       const status = $('[role=status]')
@@ -303,8 +578,10 @@
       }
       try {
         const player = audio = new Audio()
-        player.onerror = error
+        player.onerror = () => { if (audio === player) error() }
         player.onended = () => {
+          if (audio !== player || current !== round || failed) return
+          if (player.playbackRate !== rate || current.started === null) return error()
           stop()
           current.rates.push(rate)
           if (remaining > 1) return play(rate, remaining - 1)
@@ -322,6 +599,7 @@
           const at = Date.now()
           current.started ??= at
           lab.contacts[current.item.id] = at
+          prior.words[current.item.id] = prior.recordings[current.item.id] = at
           contact(data, current.item.word, at)
           persist()
         }, error)
@@ -373,10 +651,12 @@
     function pause() {
       if (audio) {
         stop()
-        setup()
+        if (!clearReference) setup()
       }
     }
+    let clearReference
     dialog.addEventListener('close', () => {
+      clearReference?.()
       stop()
       document.removeEventListener('visibilitychange', visibility)
       window.removeEventListener('pagehide', pause)
@@ -386,13 +666,19 @@
     function visibility() { if (document.hidden) pause() }
     document.addEventListener('visibilitychange', visibility)
     window.addEventListener('pagehide', pause)
-    dialog.addEventListener('change', e => { if (e.target.matches('select')) update() })
+    dialog.addEventListener('change', e => { if (e.target.matches('select') && $('[name=source]')) update() })
     dialog.addEventListener('submit', submit)
     dialog.addEventListener('click', e => {
       const action = e.target.closest('[data-act]')?.dataset.act
       if (action === 'close') return dialog.close()
       if (failed) return
-      if (action === 'setup') setup()
+      if (action === 'references') clearReference = references()
+      if (action === 'setup') {
+        clearReference?.()
+        clearReference = null
+        $('.status').textContent = ''
+        setup()
+      }
       if (action === 'end') finish()
       if (action === 'start') start()
       if (action === 'skip') {
@@ -411,5 +697,5 @@
     dialog.showModal()
     setup()
   }
-  window.Ear = { open, _test: { catalog, sources, choices, queue, history, level, dueAt, outcome, summary, source, contact, startPlayback, day } }
+  window.Ear = { open, _test: { catalog, sources, choices, queue, history, level, dueAt, outcome, summary, source, contact, startPlayback, exposure, personalPrompts, scheduledContacts, checkFile, day } }
 })()

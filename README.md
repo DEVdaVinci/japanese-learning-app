@@ -1,6 +1,6 @@
 # Japanese Learning App
 
-## 0.5.1 offline release candidate
+## 0.5.2 offline release candidate
 
 Start with the [learner guide](OFFLINE.md) for the course, downloads, personal material and recovery. For this local candidate use the [unsigned Gradle build](device-check.md) to include Japanese photo recognition. The existing Python packaging path creates a separate build for comparison. The publishing workflow still uses that path.
 
@@ -8,7 +8,7 @@ Serve the web package from a private localhost origin or HTTPS and keep the same
 
 ## Vocabulary sessions
 
-Practise recalling Japanese and English together, then check each direction separately. Version 0.5.1 saves lessons and word histories on this device. Choose a topic in Library or add 2–30 pairs in Library. Enter one pair per line, for example `おちゃ, tea, green tea`. Additional meanings are accepted as alternatives. Use a Japanese keyboard to type kana.
+Practise recalling Japanese and English together, then check each direction separately. Version 0.5.2 saves lessons and word histories on this device. Choose a topic in Library or add 2–30 pairs in Library. Enter one pair per line, for example `おちゃ, tea, green tea`. Additional meanings are accepted as alternatives. Use a Japanese keyboard to type kana.
 
 ## Plan a lesson
 

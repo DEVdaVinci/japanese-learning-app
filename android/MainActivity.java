@@ -36,7 +36,10 @@ import android.graphics.Color;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.ByteArrayOutputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final String LESSON_HOST = "kotoba.invalid";
@@ -45,9 +48,11 @@ public final class MainActivity extends Activity {
     private static final int RECORD_PERMISSION = 43;
     private static final int PICK_IMAGE = 44;
     private static final int PICK_DOCUMENT = 45;
+    private static final int CREATE_DOCUMENT = 46;
     private static final String WORKBOOK = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     private ValueCallback<Uri[]> documentCallback;
     private String[] requestedTypes;
+    private final StudyDocuments exports = new StudyDocuments();
     private PermissionRequest recording;
     private boolean recordPermissionPending;
     private boolean resumed;
@@ -219,7 +224,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void pick() {
             runOnUiThread(() -> {
                 if (destroyed || isFinishing() || !LESSON_URL.equals(browser.getUrl()) || photoReader != null) return;
-                if (documentCallback != null) {
+                if (documentCallback != null || exports.current != null) {
                     photoResult("", "Finish choosing a document first.");
                     return;
                 }
@@ -249,8 +254,22 @@ public final class MainActivity extends Activity {
 
     private static String[] documentTypes(WebChromeClient.FileChooserParams params) {
         if (params.getMode() != WebChromeClient.FileChooserParams.MODE_OPEN || params.isCaptureEnabled()) return null;
+        String[] accepted = params.getAcceptTypes();
+        if (accepted == null || accepted.length == 0) return null;
+        // Personal examples use a single local MP3. A mixed media/document
+        // request must never broaden the course import picker's allowlist.
         boolean plain = false;
-        for (String group : params.getAcceptTypes()) {
+        for (String group : accepted) {
+            if (group == null) return null;
+            for (String part : group.split(",", -1)) {
+                String type = part.trim().toLowerCase(Locale.ROOT);
+                if (type.equals("audio/mpeg") || type.equals(".mp3")) {
+                    if (accepted.length != 1 || group.contains(",")) return null;
+                    return new String[] {"audio/mpeg"};
+                }
+            }
+        }
+        for (String group : accepted) {
             for (String type : group.split(",")) {
                 switch (type.trim().toLowerCase(Locale.ROOT)) {
                     case ".txt": case ".text": case ".tab": case "text/plain":
@@ -298,6 +317,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int code, int status, Intent data) {
         super.onActivityResult(code, status, data);
+        if (code == CREATE_DOCUMENT) {
+            exports.selected(status, data);
+            return;
+        }
         if (code == PICK_DOCUMENT) {
             if (destroyed || documentCallback == null) return;
             if (status != RESULT_OK || isFinishing()) {
@@ -525,6 +548,176 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // Only the system picker supplies a destination. The page passes a display
+    // name and bounded chunks, never a path, destination URI or download URL.
+    private static int exportLimit(String name, String mime) {
+        final int mib = 1024 * 1024;
+        if (name == null || name.length() > 96) return 0;
+        if ("application/json".equals(mime)) {
+            // Allow for Base64 audio and the surrounding JSON metadata.
+            if (name.equals("japanese-voice-archive.json")) return 49 * mib - 1;
+            if (name.equals("study-summary.json") ||
+                    name.matches("jla-(study|damaged)-[0-9TZ-]{1,40}\\.json")) return 32 * mib;
+        }
+        if ("application/octet-stream".equals(mime) &&
+                name.matches("jla-progress-[A-Za-z0-9_-]{24}\\.jla")) return 16 * mib;
+        return 0;
+    }
+
+    private static final class ExportFile {
+        final String id;
+        final int size;
+        boolean choosing = true;
+        boolean abandoned;
+        boolean waiting;
+        int position;
+        // Only the single writer thread touches the provider stream.
+        OutputStream stream;
+
+        ExportFile(String id, int size) {
+            this.id = id;
+            this.size = size;
+        }
+
+        void close() throws IOException {
+            OutputStream output = stream;
+            stream = null;
+            if (output != null) output.close();
+        }
+    }
+
+    public final class StudyDocuments {
+        private final ExecutorService writer = Executors.newSingleThreadExecutor();
+        private ExportFile current;
+
+        private boolean bundled() {
+            return !destroyed && !isFinishing() && LESSON_URL.equals(browser.getUrl());
+        }
+
+        private void reply(String id, String status) {
+            // Only a validated hex ID and constant status labels reach JavaScript.
+            if (bundled()) browser.evaluateJavascript("window.studyDocumentResult?.('" +
+                id + "','" + status + "')", null);
+        }
+
+        private void finish(ExportFile file, String status) {
+            if (current != file) return;
+            current = null;
+            writer.execute(() -> {
+                try { file.close(); } catch (IOException | RuntimeException ignored) { }
+            });
+            reply(file.id, status);
+        }
+
+        @JavascriptInterface public void begin(String id, String name, String mime, int size) {
+            if (id == null || !id.matches("[0-9a-f]{32}")) return;
+            runOnUiThread(() -> {
+                if (!bundled()) return;
+                if (!resumed || !hasWindowFocus() || current != null || documentCallback != null ||
+                        photoReader != null || recording != null || recordPermissionPending ||
+                        permissionPending || recognizer != null || size <= 0 || size > exportLimit(name, mime)) {
+                    reply(id, "unavailable");
+                    return;
+                }
+                Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(mime)
+                    .putExtra(Intent.EXTRA_TITLE, name)
+                    .putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+                current = new ExportFile(id, size);
+                try {
+                    startActivityForResult(picker, CREATE_DOCUMENT);
+                } catch (RuntimeException unavailable) {
+                    finish(current, "unavailable");
+                }
+            });
+        }
+
+        private void selected(int status, Intent result) {
+            ExportFile file = current;
+            if (file == null || !file.choosing) return;
+            file.choosing = false;
+            if (file.abandoned || !bundled() || status != RESULT_OK) {
+                finish(file, "cancelled");
+                return;
+            }
+            // Providers can block during open, write or close. Acknowledge one
+            // chunk at a time so a large recording never queues up in memory.
+            writer.execute(() -> {
+                try {
+                    if (result == null || result.getClipData() != null ||
+                            (result.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0)
+                        throw new IOException();
+                    Uri uri = result.getData();
+                    if (uri == null || !"content".equals(uri.getScheme()) || uri.getAuthority() == null ||
+                            uri.getAuthority().isEmpty() || !DocumentsContract.isDocumentUri(MainActivity.this, uri) ||
+                            checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED)
+                        throw new IOException();
+                    file.stream = getContentResolver().openOutputStream(uri, "wt");
+                    if (file.stream == null) throw new IOException();
+                    ready(file);
+                } catch (IOException | RuntimeException unavailable) {
+                    runOnUiThread(() -> finish(file, "failed"));
+                }
+            });
+        }
+
+        private void ready(ExportFile file) {
+            runOnUiThread(() -> {
+                if (file != current) return;
+                if (!bundled()) {
+                    finish(file, "failed");
+                } else if (file.position == file.size) {
+                    finish(file, "saved");
+                } else {
+                    file.waiting = true;
+                    reply(file.id, "next");
+                }
+            });
+        }
+
+        @JavascriptInterface public void append(String id, int offset, String encoded) {
+            runOnUiThread(() -> {
+                ExportFile file = current;
+                if (file == null || !file.id.equals(id) || file.choosing) return;
+                int bytes = Math.min(128 * 1024, file.size - file.position);
+                if (!bundled() || !file.waiting || offset != file.position || encoded == null ||
+                        encoded.length() != ((bytes + 2) / 3) * 4) {
+                    finish(file, "failed");
+                    return;
+                }
+                file.waiting = false;
+                file.position += bytes;
+                writer.execute(() -> {
+                    try {
+                        byte[] chunk = Base64.decode(encoded, Base64.NO_WRAP);
+                        if (chunk.length != bytes) throw new IOException();
+                        file.stream.write(chunk);
+                        if (offset + bytes == file.size) file.close();
+                        ready(file);
+                    } catch (IOException | RuntimeException unavailable) {
+                        runOnUiThread(() -> finish(file, "failed"));
+                    }
+                });
+            });
+        }
+
+        @JavascriptInterface public void abort(String id) {
+            runOnUiThread(() -> {
+                if (current == null || !current.id.equals(id)) return;
+                // Keep the request slot until the picker returns its stale result.
+                if (current.choosing) current.abandoned = true;
+                else finish(current, "failed");
+            });
+        }
+
+        private void shutdown() {
+            if (current != null) finish(current, "cancelled");
+            writer.shutdown();
+        }
+    }
+
     private static boolean isLessonOrigin(Uri uri) {
         return uri != null && "https".equals(uri.getScheme()) && LESSON_HOST.equals(uri.getEncodedAuthority());
     }
@@ -594,6 +787,7 @@ public final class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         browser.addJavascriptInterface(new LessonSpeech(), "LessonSpeech");
         browser.addJavascriptInterface(new StudyPhoto(), "StudyPhoto");
+        browser.addJavascriptInterface(exports, "StudyDocuments");
         browser.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 return lessonAsset(request.getUrl());
@@ -608,7 +802,8 @@ public final class MainActivity extends Activity {
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                     FileChooserParams params) {
                 if (destroyed || !resumed || isFinishing() || !hasWindowFocus() || view != browser ||
-                        !LESSON_URL.equals(view.getUrl()) || documentCallback != null || photoReader != null ||
+                        !LESSON_URL.equals(view.getUrl()) || exports.current != null ||
+                        documentCallback != null || photoReader != null ||
                         recording != null || recordPermissionPending || permissionPending || recognizer != null)
                     return false;
                 String[] types = documentTypes(params);
@@ -711,6 +906,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        exports.shutdown();
         finishDocument(null);
         cancelListening();
         if (speech != null) speech.shutdown();
@@ -719,6 +915,7 @@ public final class MainActivity extends Activity {
         if (photoReader != null) photoReader.cancel();
         photoReader = null;
         browser.removeJavascriptInterface("StudyPhoto");
+        browser.removeJavascriptInterface("StudyDocuments");
         browser.removeJavascriptInterface("LessonSpeech");
         browser.destroy();
         super.onDestroy();

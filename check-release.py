@@ -37,6 +37,8 @@ REGRESSIONS = (
     "research-test.mjs", "vocab-study-test.mjs",
 )
 BROWSER = (
+    "document-save-check.cjs", "local-mp3-check.cjs", "guidance-ui-check.cjs", "novel-kanji-check.cjs",
+    "take-transfer-test.mjs", "voice-transfer-adversarial.mjs",
     "browser-check.cjs", "continuity-test.cjs", "integrity-test.cjs",
     "integrated-check.cjs", "study-risk.cjs", "course-path.cjs", "tools-check.cjs",
     "strict-check.cjs", "visual-check.cjs", "photo-check.cjs", "playback-check.cjs",
@@ -176,6 +178,8 @@ def main():
     if args.apk:
         add("supplied APK assets", [*PYTHON, str(ROOT / "check-release.py"), "--package-only", str(args.apk.resolve())])
     if args.browser:
+        if env.get("PREVIOUS_WEB_ZIP"):
+            add("prior web profile upgrade", [node, "prev-release-upgrade.cjs"], True)
         for script in BROWSER:
             add(script, [node, script], True)
     if args.apk and args.gradle and args.device:

@@ -24,10 +24,10 @@ const grade = (q, input) => StrictGrade.check(q, input).verdict
 
 test('each section gets one fresh question per supported skill, with stable review keys', () => {
   const practice = new Set(items.flatMap(q => [q.prompt, q.audio]))
-  assert.equal(forms.length, 36)
-  assert.equal(new Set(forms.map(q => q.formId)).size, 36)
-  assert.equal(new Set(forms.map(q => q.prompt)).size, 36)
-  for (const pack of Course.filter(p => /^lesson-[123]$/.test(p.id))) {
+  assert.equal(forms.length, 66)
+  assert.equal(new Set(forms.map(q => q.formId)).size, 66)
+  assert.equal(new Set(forms.map(q => q.prompt)).size, 66)
+  for (const pack of Course.filter(p => /^(lesson-[123]|kanji)$/.test(p.id))) {
     for (const [index, section] of pack.units.entries()) {
       const unitItems = items.filter(q => q.unit === pack.id+'/'+index)
       const checks = Testout.forms(unitItems)
@@ -54,7 +54,10 @@ test('new keys grade only the specified response, including width and case varia
     ['2','3'], ['Maki','Aki'], ['directions','confirmation'],
     ['HaNaSu','hanashi'], ['watching','reading'], ['café','university'],
     ['09:30','8:00'], ['friday','Saturday'], ['coffee','juice'],
-    ['object','place'], ['Saturday','Sunday']
+    ['object','place'], ['Saturday','Sunday'],
+    ['１０１','110'], ['21','12'], ['15','3'], ['420','402'], ['17','5'],
+    ['650','605'], ['705','750'], ['20','8'], ['190','109'], ['918','980'],
+    ['2150','2500'], ['5030','5300'], ['12500','1250'], ['350','3'], ['14','2']
   ]
   let index = 0
   for (const q of forms) {
@@ -78,9 +81,32 @@ test('new keys grade only the specified response, including width and case varia
   assert.equal(index, readings.length)
 })
 
+test('kanji price and clock readings have one key and independent cues within the test', () => {
+  const readings = [
+    'いちえん','にひゃくえん','さんぜんごひゃくえん','よんせんえん','ごひゃくにじゅうえん',
+    'ろくせんえん','ななまんえん','はっぴゃくえん','きゅうせんえん','じゅうまんえん',
+    'ろっぴゃくえん','はっせんえん','よんまんえん','にせんえん','くじ'
+  ]
+  for (const [i, answer] of readings.entries()) {
+    const checks = forms.filter(q => q.unit==='kanji/'+i)
+    const grammar = checks.find(q => q.skill==='grammar')
+    assert.equal(grade(grammar,answer), 'correct', grammar.key)
+    const siblings = items.filter(q => q.unit===grammar.unit && ['practice','listening'].includes(q.skill))
+    for (const q of checks) {
+      for (const other of [...siblings, ...checks]) {
+        if (other.key===q.key) continue
+        for (const value of q.answers) {
+          assert(!other.prompt.includes(value) && !other.audio?.includes(value) &&
+            !other.choices?.includes(value), q.key+' answer visible in '+other.key)
+        }
+      }
+    }
+  }
+})
+
 test('unsupported items and delayed checks stay out, and saved sessions cannot mutate the bank', () => {
   const q = originals.get('lesson-1/0/0')
-  const unsupported = items.filter(item => !/^lesson-[123]\//.test(item.unit) ||
+  const unsupported = items.filter(item => !/^(lesson-[123]|kanji)\//.test(item.unit) ||
     !['reading','grammar'].includes(item.skill))
   assert.equal(Testout.forms([...unsupported, {...q, prompt:'Delayed recall · hidden'}]).length, 0)
   const saved = JSON.stringify(items)

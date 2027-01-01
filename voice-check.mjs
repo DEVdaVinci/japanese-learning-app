@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 
 const window = {}
-vm.runInNewContext(readFileSync('voice.js', 'utf8'), { window })
+vm.runInNewContext(readFileSync('voice.js', 'utf8'), {window,Blob})
 const { settingsFor, expired, size, reason, DAY, MB } = window.Voice._test
 assert.equal(typeof window.Voice.open, 'function')
 assert.equal(settingsFor().days, 30)
@@ -24,7 +24,7 @@ assert.equal(reason([take], { ...s, rule: 'first' }, { ...take, skill: 'listenin
 assert.match(reason([take], { ...s, maxMB: 1 }, take), /limit/i)
 assert.match(reason([], s, { ...take, blob: { size: 0 } }), /empty/i)
 
-const { comparison, retention, metadata, microphoneError } = window.Voice._test
+const { comparison, retention, metadata, microphoneError, triggerReasons } = window.Voice._test
 const row = (id, age, extra = {}) => ({ ...take, id, created: now - age * DAY, ...extra })
 const source = row(1, 40)
 const ordinary = row(2, 31)
@@ -58,6 +58,19 @@ assert.equal(size([metadata(marker), source]), 2 * MB)
 assert.equal(reason([metadata(source)], { ...s, maxMB: 2 }, marker), '')
 assert.match(microphoneError({ name: 'NotAllowedError' }), /denied/)
 assert.match(microphoneError({ name: 'NotReadableError' }), /busy/)
+const triggers = settingsFor({triggers:{enabled:true,assessment:true,achievement:true,days:7,event:'unassisted',skill:'speaking'}}).triggers
+const input = {prompt:'synthetic',skill:'speaking',event:'lesson',rating:3}
+assert.equal(settingsFor().triggers.enabled, false)
+for (const change of [{enabled:'true'}, {event:'other'}, {skill:'unknown'}, {days:0}])
+  assert.equal(settingsFor({triggers:{...triggers,...change}}).triggers.enabled,false)
+assert.throws(() => window.Voice._test.parseArchive(' '.repeat(49 * MB - 3)+'声'),/49 MiB/)
+assert.equal(triggerReasons([],settingsFor().triggers,input,now).length,0)
+const oldRated = row(20, 8, {rating:1,event:'lesson'})
+assert.equal(triggerReasons([oldRated],triggers,input,now).length,2)
+assert.equal(triggerReasons([oldRated],triggers,{...input,event:'assisted'},now).length,0)
+assert.equal(triggerReasons([oldRated],triggers,{...input,skill:'listening'},now).length,0)
+assert.equal(triggerReasons([oldRated],triggers,{...input,rating:null},now).length,1)
+assert.equal(triggerReasons([row(21, 1, {rating:1,event:'lesson'})],triggers,input,now).length,1)
 console.log('Voice retention, comparison, capacity and microphone checks passed with synthetic data.')
 
 // Optional integration test with a local Chromium installation and isolated origin.
@@ -119,6 +132,10 @@ if (process.env.PLAYWRIGHT_CORE) {
     assert.equal(await page.locator('.list audio').count(), 0)
     assert.equal(await page.locator('.days').inputValue(), '7')
     assert.equal(await page.evaluate(() => requests), 0)
+    assert.equal(await page.locator('.trigger-enabled').isChecked(),false)
+    assert.match(await page.locator('#voice-milestone-storage').textContent(),/until you delete/)
+    assert.equal(await page.locator('.trigger-enabled').getAttribute('aria-describedby'),'voice-milestone-storage')
+    assert.equal(await page.locator('.export-link').getAttribute('aria-describedby'),'voice-archive-privacy')
     assert(await page.evaluate(() => document.querySelector('dialog').scrollWidth <= document.querySelector('dialog').clientWidth))
     await click('record')
     await page.evaluate(() => deny())
@@ -138,7 +155,7 @@ if (process.env.PLAYWRIGHT_CORE) {
     await page.locator('.rating').selectOption('3')
     await click('save')
     await page.locator('.list li').nth(2).waitFor()
-    assert.deepEqual(await page.evaluate(() => reports), [{ prompt: 'synthetic', skill: 'speaking', rating: 3, milestone: true }])
+    assert.deepEqual(await page.evaluate(() => reports), [], 'saving audio does not log or alter study practice')
     assert.equal(await page.locator('.preview').getAttribute('src'), null)
     const first = page.locator('.list li').first()
     await first.getByText('Compare', { exact: true }).click()
@@ -147,7 +164,7 @@ if (process.env.PLAYWRIGHT_CORE) {
     page.on('dialog', dialog => dialog.accept())
     await first.getByText('Keep comparison', { exact: true }).click()
     await first.getByText('Remove comparison', { exact: true }).waitFor()
-    await page.locator('summary').click()
+    await page.getByText('Retention and milestone rules', {exact:true}).click()
     await page.locator('.days').fill('1')
     await click('settings')
     await page.locator('.risk').waitFor()
@@ -200,8 +217,177 @@ if (process.env.PLAYWRIGHT_CORE) {
     assert.equal(await page.locator('.list li').count(), 2)
     await page.evaluate(() => Object.defineProperty(document, 'hidden', { configurable:true, value:false }))
     await click('close')
+    await page.evaluate(async () => {
+      const request=indexedDB.open('jla-voice',2)
+      const db=await new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)})
+      const tx=db.transaction(['takes','catalog','settings'],'readwrite')
+      const record={id:999,prompt:'new synthetic',skill:'speaking',event:'lesson',rating:1,
+        milestone:false,created:Date.now()-8*86400000,blob:new Blob(['earlier'],{type:'audio/wav'})}
+      tx.objectStore('takes').put(record); tx.objectStore('catalog').put(Voice._test.metadata(record))
+      tx.objectStore('settings').put({days:30,maxMB:2,rule:'all'},'preferences')
+      await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)})
+      db.close()
+      await Voice.open({prompt:'new synthetic',skill:'speaking',event:'lesson',onPractice:result=>reports.push(result)})
+    })
+    await page.getByText('Automatic milestone choices',{exact:true}).click()
+    await page.locator('.trigger-preset').selectOption('combined')
+    await page.locator('.trigger-event').selectOption('unassisted')
+    await page.locator('.trigger-skill').selectOption('speaking')
+    await click('trigger-settings')
+    await page.waitForFunction(() => document.querySelector('.status').textContent.includes('choices saved'))
+    await click('record')
+    await page.evaluate(() => grant())
+    await page.locator('[data-action=stop]:enabled').click()
+    await page.locator('.preview').waitFor()
+    assert.equal(await page.locator('.milestone').isChecked(),true)
+    assert.equal(await page.locator('.list li').count(),1,'no automatic save before optional achievement rating')
+    await page.locator('.rating').selectOption('2')
+    await page.waitForFunction(() => document.querySelector('.status').textContent.includes('Matching milestone saved'))
+    assert.equal(await page.locator('.list li').count(),2)
+    assert.match(await page.locator('.list li').first().innerText(),/First saved take in 7 days/)
+    assert.match(await page.locator('.list li').first().innerText(),/Self-rating improved from 1 to 2/)
+    assert.deepEqual(await page.evaluate(() => reports), [])
+    await click('close')
+    const archiveReasons=await page.evaluate(async () => {
+      const request=indexedDB.open('jla-voice',2)
+      const db=await new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)})
+      const get=db.transaction('catalog').objectStore('catalog').getAll()
+      const all=await new Promise((resolve,reject)=>{get.onsuccess=()=>resolve(get.result);get.onerror=()=>reject(get.error)})
+      const row=all.find(r=>r.prompt==='new synthetic' && r.milestone)
+      const archived=Voice._test.parseArchive(await Voice._test.makeArchive(db,[row.id]))[0]
+      db.close()
+      return {reasons:archived.reasons,event:archived.event}
+    })
+    assert.deepEqual(archiveReasons,{reasons:['First saved take in 7 days','Self-rating improved from 1 to 2'],event:'lesson'})
+    await page.evaluate(() => Voice.open({prompt:'assisted synthetic',skill:'speaking',event:'lesson',play:()=>{}}))
+    await page.getByText('Automatic milestone choices',{exact:true}).click()
+    await page.locator('.trigger-preset').selectOption('assessment')
+    await click('trigger-settings')
+    await page.waitForFunction(() => document.querySelector('.status').textContent.includes('choices saved'))
+    await click('model')
+    await click('record')
+    await page.evaluate(() => grant())
+    await page.locator('[data-action=stop]:enabled').click()
+    await page.locator('.preview').waitFor()
+    assert.equal(await page.locator('.milestone').isChecked(),false,'model makes the take assisted')
+    assert.match(await page.locator('.list').innerText(),/No recordings/)
+    await click('close')
+
+    // A preview can outlive an opt-out made in another window. Simulate the
+    // other window using a second real connection to this disposable origin.
+    await page.evaluate(async () => {
+      const request = indexedDB.open('jla-voice',2)
+      const db = await new Promise((resolve,reject) => {
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => reject(request.error)
+      })
+      window.otherDB = db
+      window.enableAuto = enabled => new Promise((resolve,reject) => {
+        const tx = db.transaction('settings','readwrite')
+        const settings = tx.objectStore('settings')
+        const get = settings.get('preferences')
+        get.onsuccess = () => {
+          const prefs = get.result
+          prefs.triggers.enabled = enabled
+          settings.put(prefs,'preferences')
+        }
+        tx.oncomplete = resolve
+        tx.onabort = () => reject(tx.error)
+      })
+      await Voice.open({prompt:'revoked synthetic',skill:'speaking',event:'lesson'})
+      await enableAuto(false)
+    })
+    await click('record')
+    await page.evaluate(() => grant())
+    await page.locator('[data-action=stop]:enabled').click()
+    await page.waitForFunction(() => document.querySelector('.status').textContent.includes('No automatic save'))
+    assert.equal(await page.locator('.preview').isVisible(),true)
+    assert.equal(await page.locator('.milestone').isChecked(),false)
+    assert.equal(await page.locator('.trigger-enabled').isChecked(),false)
+    assert.equal(await page.locator('.trigger-reasons').textContent(),'')
+    assert.match(await page.locator('.list').innerText(),/No recordings/)
+    await click('close')
+
+    await page.evaluate(async () => {
+      await enableAuto(true)
+      await Voice.open({prompt:'concurrent synthetic',skill:'speaking',event:'lesson'})
+      const tx = otherDB.transaction(['takes','catalog'],'readwrite')
+      const row = {id:5000,prompt:'concurrent synthetic',skill:'speaking',event:'lesson',created:Date.now(),
+        rating:null,milestone:false,blob:new Blob(['synthetic bytes'],{type:'audio/wav'})}
+      tx.objectStore('takes').put(row)
+      tx.objectStore('catalog').put(Voice._test.metadata(row))
+      await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)})
+    })
+    await click('record')
+    await page.evaluate(() => grant())
+    await page.locator('[data-action=stop]:enabled').click()
+    await page.waitForFunction(() => document.querySelector('.status').textContent.includes('No automatic save'))
+    assert.match(await page.locator('.list').innerText(),/concurrent synthetic/)
+    assert.equal(await page.locator('.list li').count(),1)
+    assert.equal(await page.locator('.milestone').isChecked(),false)
+    assert.deepEqual(await page.evaluate(() => reports), [])
+    await click('close')
+
+    // Editing an interval in a stale settings panel cannot undo a separate opt-out.
+    await page.evaluate(async () => {
+      await Voice.open({prompt:'stale options',skill:'speaking',event:'lesson'})
+      await enableAuto(false)
+    })
+    await page.getByText('Automatic milestone choices',{exact:true}).click()
+    assert(await page.locator('.trigger-enabled').isChecked())
+    await page.locator('.trigger-days').fill('5')
+    await click('trigger-settings')
+    await page.waitForFunction(() => document.querySelector('.status').textContent.includes('another window'))
+    assert.equal(await page.locator('.trigger-enabled').isChecked(),false)
+    await click('close')
+
+    await page.evaluate(async () => {
+      await Voice.open({prompt:'opt-out synthetic',skill:'speaking',event:'lesson'})
+    })
+    await page.getByText('Automatic milestone choices',{exact:true}).click()
+    await page.locator('.trigger-preset').selectOption('combined')
+    await click('trigger-settings')
+    await page.waitForFunction(() => document.querySelector('.status').textContent.includes('choices saved'))
+    await click('record')
+    await page.evaluate(() => grant())
+    await page.locator('[data-action=stop]:enabled').click()
+    await page.locator('.preview').waitFor()
+    assert(await page.locator('.milestone').isChecked())
+    await page.locator('.trigger-days').fill('')
+    await page.locator('.trigger-preset').selectOption('off')
+    await click('trigger-settings')
+    await page.waitForFunction(() => document.querySelector('.status').textContent.includes('choices saved'))
+    assert.equal(await page.locator('.milestone').isChecked(),false)
+    await page.locator('.rating').selectOption('3')
+    await click('save')
+    await page.waitForFunction(() => document.querySelector('.status').textContent.includes('Recording saved locally'))
+    assert.equal(await page.locator('.list li').count(),1)
+    assert.doesNotMatch(await page.locator('.list li').first().innerText(),/Milestone|First saved take/)
+    await click('close')
+
+    const bounds = await page.evaluate(async () => {
+      const {makeArchive,parseArchive} = Voice._test
+      const tx = otherDB.transaction('takes','readwrite')
+      const store = tx.objectStore('takes')
+      const ids = Array.from({length:1000},(_,i)=>10000+i)
+      const blob = new Blob(['音'],{type:'audio/wav'})
+      for (const id of ids) store.add({id,created:id,prompt:'合成',skill:'speaking',milestone:false,rating:null,blob})
+      store.add({id:12000,created:100,prompt:'test',skill:'speaking',milestone:false,rating:null,
+        blob:new Blob(['synthetic'],{type:'application/octet-stream'})})
+      await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)})
+      const parsed = parseArchive(await makeArchive(otherDB,ids))
+      const error = selected => makeArchive(otherDB,selected).then(() => '',e => e.message)
+      const detail = {count:parsed.length, last:await parsed.at(-1).blob.text(),
+        over:await error([...ids,12000]), unsupported:await error([12000])}
+      otherDB.close()
+      return detail
+    })
+    assert.equal(bounds.count,1000)
+    assert.equal(bounds.last,'音')
+    assert.match(bounds.over,/1,000/)
+    assert.match(bounds.unsupported,/unsupported/)
     assert.deepEqual(errors, [])
-    console.log('Synthetic v1 upgrade, permission, recording, comparison and cleanup browser checks passed.')
+    console.log('Synthetic voice upgrade, permission, comparison, cross-window opt-out and archive boundaries passed.')
   } finally {
     await browser.close()
   }

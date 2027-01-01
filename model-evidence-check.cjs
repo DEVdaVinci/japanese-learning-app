@@ -54,31 +54,69 @@ async function main() {
     })
     const grade = () => page.evaluate(() => data.course.events.at(-1))
     await page.locator('[data-act=course]').click()
+    const mix = page.locator('[data-config=mix]')
+    const selfCheck = page.locator('[data-config=selfCheck]')
+    async function startLesson(withFreeQuestion) {
+      await go('path')
+      await go('pack/0')
+      await go('unit/0/0')
+      await go('start')
+      const free = await page.evaluate(() => data.course.session.queue.filter(q=>q.free).length)
+      assert.equal(free,withFreeQuestion ? 1 : 0)
+      await go('model')
+      assert.equal((await grade()).assisted,true)
+      assert.equal((await grade()).verified,false)
+    }
+    async function flagCorrectAnswer() {
+      await go('next')
+      assert.equal((await current()).skill, 'kana spelling')
+      await answer.fill((await current()).answers[0])
+      await go('check')
+      assert.equal((await grade()).verified,true)
+      await go('dispute')
+      assert.equal((await grade()).original,'correct')
+      assert.equal((await grade()).verified,false)
+      assert.equal((await grade()).due,null)
+    }
+    async function finishEarly() {
+      await go('next')
+      await go('end')
+    }
     await go('options')
-    await page.locator('[data-config=mix]').check()
-    await go('path')
-    await go('pack/0')
-    await go('unit/0/0')
-    await go('start')
-    await go('model')
-    assert.equal((await grade()).assisted, true)
+    assert.equal(await selfCheck.isChecked(),false)
+    await mix.check()
+    await startLesson(true)
+    assert.equal(await button('selfCheck').count(),0)
+    await flagCorrectAnswer()
+    await button('selfCheck').waitFor()
+    await finishEarly()
+
+    // A personal rating is independent of adding free-response practice.
+    await go('options')
+    await mix.uncheck()
+    await selfCheck.check()
+    await startLesson(false)
     await go('selfCheck')
     assert.equal((await grade()).selfChecked, true)
     assert.equal((await grade()).verified, false)
-    await go('next')
-    assert.equal((await current()).skill, 'kana spelling')
-    await answer.fill((await current()).answers[0])
-    await go('check')
-    assert.equal((await grade()).verified,true)
-    await go('dispute')
+    await flagCorrectAnswer()
     await go('selfCheck')
     const disputed = await grade()
     assert.equal(disputed.original, 'correct')
     assert.equal(disputed.selfChecked, true)
     assert.equal(disputed.verified, false)
     assert.equal(disputed.due, null)
-    await go('next')
-    await go('end')
+    await finishEarly()
+
+    await go('options')
+    await selfCheck.uncheck()
+    await mix.check()
+    await startLesson(true)
+    assert.equal(await button('selfCheck').count(),0)
+    await flagCorrectAnswer()
+    assert.equal(await button('selfCheck').count(),0)
+    assert.equal((await grade()).selfChecked,undefined)
+    await finishEarly()
     await go('path')
     await go('timetable')
     await page.getByRole('button',{name:/Start Listen and respond/}).click()
@@ -86,6 +124,7 @@ async function main() {
     const play = () => button('audio').click()
     await play()
     await go('pauseCourse')
+    assert.equal(await page.evaluate(() => playing.clip.paused),true)
     await page.evaluate(async () => { playing.resolve(); await nextWrite })
     assert.equal(await page.evaluate(() => data.course.session.plays),0)
     await page.locator('[data-act=course]').click()
@@ -110,12 +149,28 @@ async function main() {
     assert.equal(replay.verified, true)
     assert.equal(replay.skill, 'listening')
     assert.equal(replay.assisted, false)
-    assert.notEqual(replay.source, 'text')
+    assert.ok(['recording','packaged speech'].includes(replay.source))
 
-    // A failure with no confirmed start cannot supply listening evidence.
+    // Android returns an empty clip for a missing asset. No earlier start
+    // or device voice can establish evidence for the next prompt.
     await go('next')
+    await page.evaluate(() => {
+      window.savedClip = LessonSpeech.clip
+      LessonSpeech.clip = () => ''
+    })
     await play()
-    await page.evaluate(() => { playing.reject(Error('unavailable')) })
+    await page.getByText(/Playback unavailable/).waitFor()
+    assert.equal(await page.evaluate(() => data.course.session.plays),0)
+    await page.evaluate(() => {
+      LessonSpeech.clip = savedClip
+      window.playing = null
+    })
+    await play()
+    await page.evaluate(async () => {
+      playing.reject(Error('unavailable'))
+      await Promise.resolve()
+      await nextWrite
+    })
     await page.getByText(/Playback unavailable/).waitFor()
     const failed = await respond()
     assert.equal(failed.plays, 0)
@@ -131,7 +186,7 @@ async function main() {
     assert.equal(read.assisted, true)
     assert.equal(read.plays, 0)
     assert.equal(read.source, 'transcript')
-    console.log('PASS course listening evidence, cancellation, assisted models and personal ratings')
+    console.log('PASS course audio ownership, missing clips, independent free-response and self-check settings')
     assert.deepEqual(errors, [])
   } finally { await context.close(); await browser.close() }
 }

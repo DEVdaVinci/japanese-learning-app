@@ -10,7 +10,7 @@ const source = readFileSync(new URL('./handoff.js', import.meta.url), 'utf8')
 const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8')
 const window = {crypto: webcrypto}
 vm.runInNewContext(source.replace('Object.freeze({open, checkpoint})',
-  '({checkpoint, select, compare, resolve, merge, importKey, encode, random, seal, unseal, validate, publish, removeOwnCopies})'),
+  '({checkpoint, select, compare, resolve, merge, reindexResearch, importKey, encode, random, seal, unseal, validate, publish, removeOwnCopies})'),
   {window, TextEncoder, TextDecoder, atob, btoa, structuredClone})
 const {checkpoint, select, compare, merge, importKey, encode, random, seal, unseal, validate, publish} = window.Handoff
 const json = value => JSON.parse(JSON.stringify(value))
@@ -219,6 +219,47 @@ test('third device can select an entire branch, trial word additions and replace
   assert.deepEqual(json(preserved.filter(e => e.key === contact.key)),[contact,older])
 })
 
+for (const enabled of [true, false]) {
+  test('private reflections follow local actions through insertions and conflicts, recording ' +
+    (enabled ? 'on' : 'off'), () => {
+    const {resolve, reindexResearch} = window.Handoff
+    const local = structuredClone(fixture)
+    const research = local.research = {enabled, context:'Quiet', courseIndex:1, batchEnd:2, actions:[
+      {index:0,course:true,note:'course reflection'}, {index:0,note:'first contact'}, {index:1,note:'second contact'}
+    ]}
+    const original = local.course.events
+    const log = [contact, {...contact,answer:'second contact'}]
+    const prior = {...rows.attempts[0],at:at-10,skill:'writing'}
+    const later = {...rows.attempts[0],at:at+10,skill:'reading'}
+    const practice = {...rows.practice[0],word:['犬','dog'],at:at-5}
+    const next = merge(local,log,{completed:[],attempts:[later,prior],practice:[practice]})
+    reindexResearch(research,original,local.course.events,true)
+    reindexResearch(research,log,next,false)
+    assert.deepEqual(research.actions.map(a => a.index),[1,1,2])
+    assert.equal(research.courseIndex,3)
+    assert.equal(research.batchEnd,3)
+    const source = {local,history:new Map()}
+    const packet = validate({attempts:[{...rows.attempts[0],verdict:'incorrect'}],
+      practice:[{...rows.practice[0],ok:false}]})
+    const current = select(local,next,all)
+    const {choices,receive} = compare(current,[packet],source)
+    const decisions = choices.map(group => ({...group,choice:group.variants[0]}))
+    const previous = local.course.events
+    const replaced = resolve(local,next,source.history,decisions,receive)
+    reindexResearch(research,previous,local.course.events,true)
+    reindexResearch(research,next,replaced,false)
+    assert.equal(research.actions.length,3)
+    assert(research.actions.every(a => a.orphaned === true))
+    assert.equal(research.batchEnd,2)
+    assert.equal(research.enabled,enabled)
+    assert.doesNotMatch(JSON.stringify(select(local,replaced,all)), /reflection|contact|Quiet|orphaned/)
+    const after = structuredClone(research)
+    assert.equal(compare(select(local,replaced,all),[packet],source).conflicts,0)
+    reindexResearch(research,replaced,replaced,false)
+    assert.deepEqual(research,after)
+  })
+}
+
 test('refuses to open a writer for an existing filename', async () => {
   await assert.rejects(publish({getFileHandle:async () => ({})}, 'unused'), /already exists/)
 })
@@ -271,12 +312,14 @@ test('offline Chrome: manual Android fallback, transaction races, real directory
     page.on('pageerror',e => errors.push(e.message))
     page.setDefaultTimeout(7000)
     await page.addInitScript({content:source})
+    await page.addInitScript({content:readFileSync(new URL('./research.js', import.meta.url), 'utf8')})
     await page.goto(url)
     await page.waitForFunction(() => ready)
     await page.evaluate(async () => {
       window.realPickerSupported = typeof window.showDirectoryPicker === 'function'
       window.showDirectoryPicker = undefined
       data.course = {events:[], completed:[], ratings:{}, overrides:[], settings:{threshold:85}}
+      data.research = {enabled:true, courseIndex:0, actions:[], trials:[]}
       await save()
       db.transaction('state','readwrite').objectStore('state').put('sentinel','recovery.saved')
     })
@@ -338,6 +381,9 @@ test('offline Chrome: manual Android fallback, transaction races, real directory
     assert.equal(after.local.revision, before.local.revision + 1)
     assert.equal(after.backup, 'sentinel')
     assert.equal(after.log.length,1)
+    assert.deepEqual(after.local.research, {enabled:true,courseIndex:1,batchEnd:1,actions:[],trials:[]})
+    await page.evaluate(() => Research.capture(data,log))
+    assert.deepEqual(await page.evaluate(() => data.research),after.local.research)
     assert.equal(await page.evaluate(() => historyIndex.lookup(log[0].key).events.length),1)
     await click('export')
     await text('Encrypted copy ready')
@@ -474,6 +520,13 @@ test('offline Chrome: manual Android fallback, transaction races, real directory
     assert.deepEqual(await stored(), decided)
     await close()
     await setup()
+    await upload(await seal({completed:['kata/4']},key))
+    await page.evaluate(() => { data.research.enabled = false })
+    await click('add')
+    await text(/Study data changed/)
+    assert.deepEqual(await stored(),decided)
+    assert.equal(await page.evaluate(() => data.research.enabled),false)
+    await page.evaluate(() => { data.research.enabled = true })
     await upload(await seal({completed:['kata/4']},key))
     await page.evaluate(() => data.course.completed.push('unsaved/1'))
     await click('add')

@@ -369,7 +369,7 @@
         return
       }
       const labels = actions.map((a,i) => {
-        const word = a.course ? data.course?.events?.[a.index]?.skill || 'Course' : log[a.index]?.word?.[1]
+        const word = a.orphaned === true ? 'Replaced result' : a.course ? data.course?.events?.[a.index]?.skill || 'Course' : log[a.index]?.word?.[1]
         const result = a.ok == null ? '' : a.ok ? ' · Correct' : ' · Missed'
         return '#' + (i+1) + ' ' + (kinds[a.kind] || 'Other') + (word ? ' · ' + word : '') + result
       }).reverse()

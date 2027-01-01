@@ -101,3 +101,7 @@
 @media(max-width:340px){
   .path .tabs button{flex-basis:45%}
 }
+@media(max-height:480px){
+  /* Override the dialog's later sticky rule so long status updates scroll away. */
+  .voice-dialog .top{position:static!important}
+}

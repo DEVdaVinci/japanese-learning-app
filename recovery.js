@@ -117,6 +117,7 @@
       (!d.strokes || array(d.strokes, path => array(path, p => array(p, Number.isFinite, 2) && p.length === 2, 1)))
   }
   const answerModes = ['system', 'board', 'roman', 'avoid']
+  const courseVersion = value => string(value) && /^\d+\.\d+\.\d+$/.test(value)
   const courseEvent = e => object(e) && text(e.key) && text(e.skill) && time(e.at)
   const question = q => object(q) && text(q.key) && text(q.unit) && text(q.skill) &&
     text(q.prompt) && array(q.answers, text, 1) && (q.choices == null || array(q.choices, text, 1))
@@ -124,6 +125,7 @@
   function courseSession(session) {
     if (session == null) return true
     if (!object(session) || session.version !== 1 || !text(session.kind) ||
+        (session.courseVersion !== undefined && !courseVersion(session.courseVersion)) ||
         !array(session.queue, question, 1) || !index(session.queue)(session.pos) ||
         !string(session.draft) || !duration(session.elapsed) || !time(session.active) ||
         !time(session.started) || !time(session.at) || !answerModes.includes(session.mode) ||
@@ -150,7 +152,7 @@
       (p.policy == null || ['adaptive', 'uniform', 'manual'].includes(p.policy)) &&
       (p.source == null || ['native', 'device', 'clips'].includes(p.source)) &&
       (p.listen == null || ['all', 'recorded'].includes(p.listen)) &&
-      flags(p, ['typing', 'writing', 'mix', 'feedback']) &&
+      flags(p, ['typing', 'writing', 'mix', 'selfCheck', 'feedback']) &&
       integer(p.threshold, 50, 100) && integer(p.interval, 1, 365) &&
       integer(p.maxDays, 1, 730) && integer(p.retries, 0, 5) &&
       courseSession(c.session) && courseSession(c.assessment)
@@ -331,7 +333,7 @@
       input.local.research.enabled = source.local.research?.enabled === true && input.local.research.enabled === true
     }
     const profile = content(input.local, input.practice)
-    const same = encode(profile) === encode(content(source.local, source.stored.practice))
+    const same = encode(profile) === encode(content(normalizeConsent(source.local), source.stored.practice))
     const id = await digest(profile)
     return {input, same, id, replay: source.stored.last?.id === id}
   }

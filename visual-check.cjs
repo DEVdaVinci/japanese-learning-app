@@ -20,7 +20,7 @@ function inspect(scale) {
     issues.push('page width '+document.documentElement.scrollWidth)
   if (modal && modal.scrollWidth > modal.clientWidth+1) issues.push('horizontal dialog scroll')
   for (const el of all) {
-    if (!el.matches('button, h1, h2, .task, summary, input, .chart, .tabs, .actions, nav')) continue
+    if (!el.matches('button, h1, h2, .task, summary, input, select[data-config], .chart, .tabs, .actions, nav')) continue
     const box = el.getBoundingClientRect()
     const name = el.dataset.path || el.id || el.innerText?.slice(0,30) || el.tagName
     if (box.left < -1 || box.right > innerWidth+1) issues.push(name+' outside viewport')
@@ -28,6 +28,26 @@ function inspect(scale) {
       issues.push(name+' text overflow '+el.scrollWidth+'/'+el.clientWidth+' at '+getComputedStyle(el).fontSize)
     if (el.matches('button') && el.scrollHeight > el.clientHeight+2) issues.push(name+' clipped vertically')
     if (el.matches('.tabs button') && (box.width < 44 || box.height < 44)) issues.push(name+' small tab')
+  }
+  return issues
+}
+
+// Native selects can crop the selected caption while reporting no overflow.
+// A single-option copy measures the active text, padding and browser arrow
+// using the same font and styling as the control on the page.
+function clippedSelections(controls) {
+  const issues = []
+  for (const el of controls) {
+    const option = el.selectedOptions[0]
+    const probe = el.cloneNode(false)
+    probe.append(option.cloneNode(true))
+    Object.assign(probe.style, {position:'fixed',visibility:'hidden',width:'max-content',maxWidth:'none'})
+    el.after(probe)
+    const needed = Math.ceil(probe.getBoundingClientRect().width)
+    probe.remove()
+    const available = Math.ceil(el.getBoundingClientRect().width)
+    if (needed > available+1)
+      issues.push(el.dataset.config+' clips “'+option.text+'” ('+needed+'px needed, '+available+'px available)')
   }
   return issues
 }
@@ -74,6 +94,26 @@ async function check(browser, width, scale, problems) {
     assert(await tabs.nth(i).evaluate(el=>el.matches(':focus-visible') &&
       getComputedStyle(el).outlineStyle!=='none' && parseFloat(getComputedStyle(el).outlineWidth)>=2), 'tab focus '+i)
   }
+  await activate(page.locator('.tabs [data-path="options"]'))
+  await fit('Preferences')
+  const preferences = page.locator('select[data-config]')
+  async function checkSelection(state) {
+    const issues = await preferences.evaluateAll(clippedSelections)
+    if (issues.length) problems.push(label+' '+state+' '+issues.join(', '))
+  }
+  await checkSelection('Default preferences')
+  async function setPreference(key,value) {
+    const control = page.locator('select[data-config="'+key+'"]')
+    await control.selectOption(value)
+    assert.equal(await control.inputValue(),value)
+  }
+  await setPreference('script','avoid')
+  await setPreference('source','clips')
+  await setPreference('listen','recorded')
+  await setPreference('policy','manual')
+  await checkSelection('Recognition and recorded audio')
+  await setPreference('policy','uniform')
+  await checkSelection('Uniform correction interval')
   await activate(page.locator('.tabs [data-path="tools"]'))
   await fit('Tools')
   for (const name of ['import','recovery','voice']) {

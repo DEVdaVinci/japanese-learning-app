@@ -80,7 +80,7 @@ def check_assets(package):
     def present(name):
         require(name in names and package.getinfo(name).file_size > 0, "Empty or missing: " + name)
 
-    for name in ("index.html", "voice.js", "course-audio.js", "imports.js"):
+    for name in ("index.html", "voice.js", "document-save.js", "course-audio.js", "imports.js"):
         present("assets/" + name)
     prefix = MODELS + "gocr/gocr_models/line_recognition_legacy_mobile/Jpan_ctc"
     for suffix in ("_cpu.binarypb", "/optical/assets.extra/LabelMap.pb",
@@ -90,13 +90,14 @@ def check_assets(package):
                 and package.getinfo(n).file_size for n in names), "Missing Japanese OCR recognizer")
     for abi in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64"):
         present(f"lib/{abi}/libmlkit_google_ocr_pipeline.so")
-    markers = {b"/JapanesePhotoReader;", b"/JapaneseTextRecognizerOptions;", b"onPermissionRequest"}
+    markers = {b"/JapanesePhotoReader;", b"/JapaneseTextRecognizerOptions;", b"onPermissionRequest",
+               b"StudyDocuments", b"android.intent.action.CREATE_DOCUMENT", b"studyDocumentResult"}
     for name in names:
         if re.fullmatch(r"classes\d*\.dex", name):
             dex = package.read(name)
             markers = {marker for marker in markers if marker not in dex}
-    require(not markers, f"Missing OCR or recording permission markers: {sorted(markers)}")
-    print("PASS Japanese OCR model, recognizer, four native ABIs, DEX markers and voice assets")
+    require(not markers, f"Missing OCR, recording or document export markers: {sorted(markers)}")
+    print("PASS Japanese OCR model, recognizer, four native ABIs, DEX markers for document saving, OCR and microphone, voice assets")
 
     mapping = package.read("assets/course-audio.js").decode("utf-8")
     match = re.search(r"window\.CourseAudio\s*=\s*(\{.*\})\s*;?\s*$", mapping, re.S)

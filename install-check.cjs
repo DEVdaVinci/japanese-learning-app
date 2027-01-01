@@ -6,14 +6,72 @@ const http = require('node:http')
 const fs = require('node:fs')
 const path = require('node:path')
 const {chromium} = require(process.env.PLAYWRIGHT_CORE || 'playwright-core')
-const file = name => fs.readFileSync(path.join(__dirname, name))
+const fixtures = new Map()
+function file(name) {
+  if (!fixtures.has(name)) fixtures.set(name, fs.readFileSync(path.join(__dirname, name)))
+  return fixtures.get(name)
+}
 const original = file('index.html').toString()
 const current = original.match(/Japanese Learning App · ([\d.]+)/)[1]
 const version = '42.0.0'
 const update = original.replace('Japanese Learning App · ' + current, 'Japanese Learning App · ' + version)
+  .replace('name="course-version" content="' + current + '"', 'name="course-version" content="' + version + '"')
 assert.notEqual(original, update)
 const types = {html:'text/html; charset=utf-8', js:'text/javascript', css:'text/css',
   mp3:'audio/mpeg', png:'image/png', webmanifest:'application/manifest+json'}
+
+async function legacyUpgrade(browser, origin, publish) {
+  // Model the previous page's unversioned draft and missing pending-update
+  // controls. A fresh context keeps this fixture out of the main install test.
+  const page = await browser.newPage({viewport:{width:390,height:844}})
+  const open = () => page.locator('[data-act="course"]').first().click()
+  const act = id => page.locator('[data-path="' + id + '"]').first().click()
+  const draft = 'synthetic legacy draft'
+  await page.goto(origin)
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, {timeout:90000})
+  await open()
+  await act('pack/5')
+  await act('unit/5/0')
+  await act('start')
+  await page.locator('#courseAnswer').fill(draft)
+  await act('tools')
+  await page.evaluate(() => save())
+  assert.equal(await page.evaluate(() => data.course.session.courseVersion), undefined)
+  publish()
+  await page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.ready
+    await reg.update()
+    if (reg.waiting) return
+    const worker = reg.installing
+    if (!worker) throw Error('Missing update worker')
+    await new Promise((resolve, reject) => {
+      worker.onstatechange = () => {
+        if (worker.state === 'installed') resolve()
+        if (worker.state === 'redundant') reject(Error('Worker installation failed'))
+      }
+    })
+  })
+  await page.goto('about:blank')
+  await page.context().setOffline(true)
+  await page.goto(origin)
+  await open()
+  assert.equal(await page.locator('#courseAnswer').inputValue(), draft)
+  assert.equal(await page.evaluate(() => window.fixtureScoring), '0.5.1')
+  assert.equal(await page.evaluate(() => window.Packs.version), '0.5.1')
+  await act('tools')
+  await act('packs')
+  await page.locator('#pack-activity').waitFor()
+  assert(await page.locator('#pack-restart').isHidden())
+  await page.locator('#pack-later').click()
+  await act('end')
+  await act('tools')
+  await act('packs')
+  await Promise.all([page.waitForEvent('load'), page.locator('#pack-restart').click()])
+  await open()
+  assert.equal(await page.evaluate(() => window.Packs.version), '0.5.2')
+  assert.equal(await page.evaluate(() => window.fixtureScoring), '0.5.2')
+  await page.context().close()
+}
 
 async function run() {
   let release = 'original'
@@ -21,6 +79,14 @@ async function run() {
     const name = req.url.slice(1) || 'index.html'
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Content-Type', types[name.split('.').pop()] || 'application/octet-stream')
+    if (release === 'legacy') {
+      if (name === 'index.html') return res.end(original.replace('· ' + current, '· 0.5.1')
+        .replace(/<meta name="course-version"[^>]+>/, ''))
+      if (name === 'sw.js') return res.end(file(name).toString().replace(/const revision = '[^']+'/, "const revision = '4'"))
+      if (name === 'install.js') return res.end('navigator.serviceWorker.register("./sw.js");window.Packs={open(){throw Error("Legacy dialog")}}')
+      if (name === 'grading.js') return res.end(file(name) + '\nwindow.fixtureScoring="0.5.1"')
+      if (name.startsWith('audio/')) return res.end('synthetic recording 0.5.1')
+    }
     if (name === 'index.html') {
       if (release === 'broken') return res.end(update.replace('</html>', '<script src="missing-piece.js"></script></html>'))
       return res.end(release === 'original' ? original : update)
@@ -32,6 +98,13 @@ async function run() {
         || name === 'missing-piece.js' || !fs.existsSync(path.join(__dirname,name))) {
       return res.writeHead(404).end()
     }
+    // Loopback fixtures distinguish release bytes even with identical URLs.
+    const build = release === 'original' ? current : version
+    if (name === 'grading.js') return res.end(file(name) + '\nwindow.fixtureScoring="' + build + '"')
+    if (name === 'course.js' && build === version) {
+      return res.end(file(name) + '\nwindow.Course.find(p=>p.id==="lesson-2").units[0].questions.find(q=>q.skill==="listening").answers=["fixture replacement key"]')
+    }
+    if (name.startsWith('audio/')) return res.end('synthetic recording ' + build)
     res.end(file(name))
   })
   const browser = await chromium.launch({executablePath:process.env.CHROME})
@@ -41,6 +114,8 @@ async function run() {
       server.listen(0,'127.0.0.1',resolve)
     })
     const origin = 'http://127.0.0.1:' + server.address().port
+    release = 'legacy'
+    await legacyUpgrade(browser, origin, () => { release = 'original' })
     const page = await browser.newPage({viewport:{width:390,height:844}})
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
@@ -48,7 +123,13 @@ async function run() {
     const open = () => page.locator('[data-act="course"]').first().click()
     const act = id => page.locator('[data-path="' + id + '"]').first().click()
     const pack = id => page.locator('#pack-' + id)
-    const status = text => pack('status').filter({hasText:text}).waitFor({timeout:120000})
+    const status = async text => {
+      try {
+        await pack('status').filter({hasText:text}).waitFor({timeout:30000})
+      } catch (error) {
+        throw Error('Expected ' + text + ', saw ' + await pack('status').innerText(), {cause:error})
+      }
+    }
     const ready = 'Lessons and audio are ready offline.'
     const dialog = async expected => {
       await act('tools')
@@ -56,22 +137,59 @@ async function run() {
       await status(ready)
       assert.equal(await pack('version').innerText(), expected)
     }
+    const checkRelease = async expected => {
+      const active = await page.evaluate(async () => ({
+        page: document.querySelector('footer').innerText,
+        release: window.Packs.version,
+        key: window.Course.find(p => p.id==='lesson-2').units[0].questions.find(q => q.skill==='listening').answers[0],
+        rules: window.fixtureScoring,
+        clip: await (await fetch('audio/lesson/lesson-2-1-listen.mp3')).text()
+      }))
+      assert(active.page.includes(expected))
+      assert.equal(active.release, expected)
+      assert.equal(active.key === 'fixture replacement key', expected === version)
+      assert.equal(active.rules, expected)
+      assert.equal(active.clip, 'synthetic recording ' + expected)
+    }
     const draft = 'synthetic answer in progress'
     const field = page.locator('#courseAnswer')
     async function verifyDraft() {
       await open()
       await field.waitFor()
       assert.equal(await field.inputValue(), draft)
-      assert.equal(await page.evaluate(() => data.course.events.length), 0)
+      assert.equal(await page.evaluate(() => data.course.events.length), 2)
     }
     await page.goto(origin)
     await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, {timeout:120000})
     await open()
-    await act('pack/0')
-    await act('unit/0/0')
+    await act('pack/5')
+    await act('unit/5/0')
     await act('start')
+    for (let i = 0; i < 2; i++) {
+      await act('pass')
+      await act('next')
+    }
+    await page.locator('[data-path="audio"]').waitFor()
     await field.fill(draft)
+    // Simulate a transferred activity whose release is absent on this host.
+    // The wrong release must not replace the local pack or its history.
+    await page.evaluate(() => { data.course.session.courseVersion = '41.0.0' })
     await dialog(current)
+    assert.match(await pack('required').innerText(), /41\.0\.0/)
+    await pack('reinstall').click()
+    await status('Resume version 41.0.0')
+    assert.equal(await pack('version').innerText(), current)
+    await pack('close').click()
+    await page.evaluate(async () => {
+      data.course.session.courseVersion = window.Packs.version
+      await save()
+    })
+    await dialog(current)
+    await page.locator('[name="course-pack"][value="lessons"]').check()
+    await pack('save').click()
+    await status('unfinished activity')
+    await pack('check').click()
+    await status(ready)
 
     // The dependency fails when the learner tries to save a newer course.
     release = 'broken'
@@ -85,24 +203,45 @@ async function run() {
     await page.context().setOffline(true)
     await page.reload()
     await verifyDraft()
+    assert.equal(await page.evaluate(() => data.course.session.courseVersion), current)
     await dialog(current)
 
-    // Publish a corrected test course with a new worker. Activate it through
-    // the waiting worker's restart button, then shut the origin down.
+    // A new worker and release arrive mid-answer. Even closing the last
+    // tab must keep the original page, grading code and clip together.
     await page.context().setOffline(false)
     release = 'repaired'
     await pack('updates').click()
-    await status('Pack saved. Restart when you finish your session.')
-    assert.equal(await pack('version').innerText(), version)
+    await status('Version ' + version + ' is saved.')
+    assert.equal(await pack('version').innerText(), current)
+    assert(await pack('restart').isHidden())
+    assert(await pack('activity').isVisible())
     assert(await page.evaluate(async () => !!(await navigator.serviceWorker.ready).waiting))
-    await Promise.all([page.waitForEvent('load'), pack('restart').click()])
+    await pack('later').click()
+    await checkRelease(current)
+    await page.goto('about:blank')
+    await page.context().setOffline(true)
+    await page.goto(origin)
     await verifyDraft()
+    await checkRelease(current)
+    assert.equal(await page.evaluate(() => data.course.session.courseVersion), current)
+    await act('end')
+    await act('tools')
+    await act('packs')
+    await status('Version ' + version + ' is saved.')
+    await Promise.all([page.waitForEvent('load'), pack('restart').click()])
+    await open()
+    await checkRelease(version)
     assert.equal(await page.evaluate(async () => !!(await navigator.serviceWorker.ready).waiting), false)
+    await page.context().setOffline(false)
     await dialog(version)
     await page.locator('[name="course-pack"][value="custom"]').check()
     const choice = id => page.locator('#pack-choices [value="' + id + '"]')
     await choice('lesson-1').check()
     await pack('auto').check()
+    page.once('dialog', prompt => prompt.dismiss())
+    await pack('save').click()
+    assert.equal(await pack('audio').innerText(), '102/102')
+    page.once('dialog', prompt => prompt.accept())
     await pack('save').click()
     await status('Pack saved.')
     assert.match(await pack('audio').innerText(), /^[1-9]\d?\/102$/)
@@ -114,7 +253,7 @@ async function run() {
     }))
     await pack('close').click()
     await act('packs')
-    await status('Pack saved.')
+    await status('Lessons and selected audio are ready offline.')
     assert.match(await pack('paused').innerText(), /connection/)
     assert(!await choice('greetings').isChecked())
     await page.evaluate(() => {
@@ -124,7 +263,7 @@ async function run() {
     await pack('close').click()
     await page.waitForFunction(() => !document.querySelector('#course-packs').open)
     await act('packs')
-    await status('Pack saved.')
+    await status('Lessons and selected audio are ready offline.')
     assert.match(await pack('paused').innerText(), /storage/)
     assert(!await choice('greetings').isChecked())
     await page.evaluate(() => {
@@ -144,6 +283,12 @@ async function run() {
       saved = await page.evaluate(savedIds)
     }
     assert.deepEqual(saved, ['greetings','lesson-1'])
+    await act('path')
+    await act('pack/0')
+    await act('unit/0/0')
+    await act('start')
+    await field.fill(draft)
+    await act('tools')
     await page.context().setOffline(true)
     server.close()
     server.closeAllConnections()

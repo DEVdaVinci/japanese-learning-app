@@ -131,4 +131,78 @@ assert.equal(pending[1].method, 'Review')
 assert.equal(pending[1].kind, 'listening')
 assert.equal(pending[1].repeated, true)
 assert.equal(data.previews.length, 1)
+
+// Synthetic lesson aliases, partial playback and device fallback use the same
+// normalized spelling but give different evidence about this exact recording.
+const {exposure,personalPrompts,checkFile} = window.Ear._test
+const personal = personalPrompts([
+  {id:'genki3-0-0',name:'Bundled',words:[['みず','water']]},
+  {name:'Own list',words:[['はな','flower'],['はな','nose'],['はな','flower','blossom']]}
+])
+assert.equal(personal.size,2)
+assert.equal(personal.get(JSON.stringify(['はな','flower'])),'はな · flower')
+assert.equal(personal.get(JSON.stringify(['はな','nose'])),'はな · nose')
+assert.equal(personal.has(JSON.stringify(['はな','blossom'])),false)
+assert.equal(personal.has(JSON.stringify(['みず','water'])),false)
+const fixture = {name:'Synthetic.mp3',type:'audio/mpeg',size:4*1024*1024}
+checkFile(fixture)
+checkFile({...fixture,type:''})
+for (const invalid of [null,{...fixture,size:0},{...fixture,size:fixture.size+1},
+  {...fixture,type:'text/plain'},{...fixture,type:'',name:'example.json'}]) {
+  assert.throws(()=>checkFile(invalid),/MP3/)
+}
+const keyFor = clip => JSON.stringify([clip.word[0], 'synthetic gloss'])
+const earlier = {ear:{contacts:{},events:[first]}, playbackLog:[
+  {word:keyFor(item),lang:'ja',requestedAt:start + 1,status:'failed',source:'recording'},
+  {word:keyFor(second),lang:'ja',requestedAt:start + 1,status:'requested',source:'recording'},
+  {word:keyFor(third),lang:'ja',startedAt:start + 2,status:'interrupted',source:'recording'},
+  {word:'invalid old key',lang:'ja',startedAt:start + 3,status:'completed',source:'recording'}
+]}
+const initial = exposure(clips,earlier,[])
+const {scheduledContacts} = window.Ear._test
+const publicHistory = exposure(clips,{},[])
+const activePrompts = personalPrompts([{words:[third.word]}])
+const starts = new Map([[JSON.stringify(third.word.slice(0,2)),start]])
+const schedule = () => scheduledContacts(clips,activePrompts,publicHistory.words,starts)
+assert.equal(schedule()[third.id],start)
+assert.equal(publicHistory.words[third.id],undefined)
+assert.equal(publicHistory.recordings[third.id],undefined)
+assert.equal(queue([third],new Map(),schedule(),'new',now).length,0)
+assert.equal(dueAt(first,schedule()[third.id]),now)
+assert.equal(scheduledContacts(clips,new Map(),{},starts)[third.id],undefined)
+starts.clear()
+assert.equal(schedule()[third.id],undefined)
+starts.set(keyFor(third),start)
+assert.equal(schedule()[third.id],undefined)
+assert.equal(initial.words[item.id],start)
+assert.equal(initial.recordings[item.id],start)
+assert.equal(initial.words[second.id],undefined)
+assert.equal(initial.recordings[third.id],start + 2)
+assert.equal(pick('new',initial.words).length,0)
+earlier.playbackLog.push({word:keyFor(item),lang:'ja',startedAt:start+5,status:'completed',source:'recording'},
+  {word:keyFor(second),lang:'ja',startedAt:start+6,status:'completed',source:'device speech'})
+earlier.previews = [{key:keyFor(third),lang:'en',at:start+7}]
+earlier.abilities = {events:[{key:keyFor(second),at:start+8}]}
+const prior = exposure(clips,earlier,[{key:keyFor(third),at:start+10}])
+assert.equal(prior.words[second.id],start+8)
+assert.equal(prior.recordings[second.id],undefined)
+assert.equal(prior.words[third.id],start+10)
+assert.equal(prior.recordings[third.id],start+2)
+assert.equal(pick('due',prior.words).length,0)
+assert.equal(queue(items,latest,prior.words,'due',now+5)[0],item)
+assert.equal(outcome({...test,due:dueAt(first,prior.words[item.id])},item.word[0],now).delayed,false)
+assert.equal(exposure(clips,data,[]).recordings[item.id],now)
+
+// Never infer familiarity retrospectively from the score's own playback.
+const naive = outcome({...test,due:null,priorWord:false,priorClip:false},item.word[0],now)
+const seen = {...naive,priorWord:true}
+const heardBefore = {...seen,priorClip:true,ok:false}
+const evidence = summary([naive,seen,heardBefore,{...naive,ok:false},miss])
+assert.equal(evidence.length,4)
+assert.equal(evidence.find(row=>row.familiarity==='first').n,2)
+assert.equal(evidence.find(row=>row.familiarity==='first').hits,1)
+assert.equal(evidence.find(row=>row.familiarity==='word').hits,1)
+assert.equal(evidence.find(row=>row.familiarity==='clip').hits,0)
+assert.equal(evidence.find(row=>row.familiarity==='legacy').delayed,1)
+assert.equal(summary([first,extra,slowed]).length,3)
 console.log('Listening catalog, scheduling, support, scoring, delay and library contacts passed.')

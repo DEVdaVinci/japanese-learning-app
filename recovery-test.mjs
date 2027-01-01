@@ -68,6 +68,69 @@ test('resumed retry and self-check update history and can be backed up again', a
   assert.deepEqual(json(saved.local.course.settings), original.course.settings)
 })
 
+test('a paused assessment and a delayed review keep their own versions, answers and preferences', async () => {
+  const original = pausedFeedback()
+  const {assessment, session, settings} = original.course
+  assessment.courseVersion = '0.5.2'
+  session.courseVersion = '0.5.3'
+  session.kind = 'Delayed review'
+  session.queue = [{...session.queue[0], transcript: true}]
+  session.text = true
+  session.source = 'transcript'
+  session.grade.key += '/reading'
+  session.grade.skill = 'reading'
+  session.grade.assisted = true
+  for (const mix of [false, true]) {
+    for (const selfCheck of [false, true]) {
+      Object.assign(settings, {mix, selfCheck})
+      const saved = await parse(await backup(original, practice))
+      assert.deepEqual(json(saved.local.course), original.course)
+      assert.equal(saved.local.course.session.grade, saved.local.course.events[2])
+      assert.equal(saved.local.course.assessment.grade, saved.local.course.events[1])
+    }
+  }
+  for (const field of ['session', 'assessment']) {
+    const altered = structuredClone(original)
+    altered.course[field].courseVersion = '<bad>'
+    await assert.rejects(backup(altered, practice), /invalid/)
+  }
+  settings.selfCheck = 'true'
+  await assert.rejects(backup(original, practice), /invalid/)
+})
+
+test('seven-day follow-up eligibility survives a transfer with a paused placement and a draft', async () => {
+  vm.runInNewContext(readFileSync(new URL('./field-review.js', import.meta.url), 'utf8'), {window})
+  const original = pausedFeedback()
+  const c = original.course
+  const learned = {...c.session.queue[0], chapter: 'hira'}
+  for (const event of c.events) event.unit = learned.unit
+  const delayed = {...learned, key: learned.unit+'/delayed', prompt: 'Delayed check', answers: ['a']}
+  const bank = [learned, delayed]
+  // The last attempted prompt sets the start of the seven-day window.
+  const dueAt = c.events.at(-1).at + 7 * 86400000
+  Object.assign(c.session, {kind: 'Seven-day follow-up', queue: [delayed], results: [], grade: null,
+    draft: 'a', started: dueAt, at: dueAt, courseVersion: '0.5.2'})
+  const transfer = await backup(original, practice)
+  const restored = await parse(transfer)
+  const course = restored.local.course
+  assert.equal(window.Followup.due(course, bank, dueAt - 1).length, 0)
+  assert.equal(window.Followup.due(course, bank, dueAt)[0].key, delayed.key)
+  assert.equal(course.session.draft, 'a')
+  const item = {key: delayed.key, unit: delayed.unit, skill: delayed.skill, verified: true,
+    verdict: 'correct', startedAt: dueAt, at: dueAt + 150}
+  window.Followup.collect(course, item, delayed, bank)
+  assert.equal(item.followup, true)
+  course.events.push(item)
+  course.session.results.push(item)
+  course.session.grade = item
+  const second = await parse(await backup(restored.local, restored.practice))
+  assert.equal(window.Followup.due(second.local.course, bank, dueAt + 500).length, 0)
+  assert.equal(second.local.course.session.grade, second.local.course.events.at(-1))
+  const duplicate = await preview({local: second.local, stored: {practice: second.practice}},
+    await backup(second.local, second.practice))
+  assert.equal(duplicate.same, true)
+})
+
 test('v1 round trip preserves chronology even when timestamps and words coincide', async () => {
   const decoded = await parse(file)
   assert.deepEqual(json(decoded.local), json(local))
@@ -78,6 +141,18 @@ test('v1 round trip preserves chronology even when timestamps and words coincide
   source.stored = {practice: [], last: {id}}
   const next = await preview(source, file)
   assert(!next.same && next.replay)
+})
+
+test('exporting a legacy annotation switch twice cannot trigger replacement or opt in', async () => {
+  for (const enabled of [undefined, 'true', 1, null, false]) {
+    const profile = {...local, research: {actions: [], trials: [], enabled}}
+    const source = {local: profile, stored: {practice}}
+    const copy = await backup(profile, practice)
+    const {same, input} = await preview(source, copy)
+    assert.equal(input.local.research.enabled, false)
+    assert.equal(profile.research.enabled, enabled)
+    assert.equal(same, true)
+  }
 })
 
 test('a paused lesson retains its exercise, partial answer, and pen strokes', async () => {
