@@ -52,6 +52,9 @@
     const result = {}
     for (const [k, valid] of Object.entries(fields[name])) {
       if (row[k] === undefined) continue
+      // Strict vocabulary stores ungraded contacts as feedback with ok:null.
+      // The existing transfer format represents an absent verdict by omission.
+      if (!inbound && name === 'practice' && k === 'ok' && row.kind === 'feedback' && row.ok === null) continue
       const value = k === 'word' && !inbound && Array.isArray(row.word) ? row.word.slice(0, 2) : row[k]
       check(valid(value))
       result[k] = value
@@ -105,6 +108,9 @@
     const result = new Map()
     for (const row of rows || []) {
       const key = identity(name, row)
+      // Completion records are section membership. Attempts and practice,
+      // including exact repeats, are ordered evidence.
+      if (name === 'completed' && result.has(key)) continue
       if (!result.has(key)) result.set(key, [])
       result.get(key).push(row)
     }
@@ -112,6 +118,21 @@
   }
   function trialWords(local) {
     return new Set((local.sessions || []).flatMap(s => s.trial?.items?.map(item => item.key) || []))
+  }
+  const signature = (k, rows) => json(rows.map(row => project(k, row, false)))
+  // A restore rolls progress back without rolling back this profile's private
+  // archive. Offer the displaced active result alongside older alternatives.
+  // Keep the original objects when available. Older archives kept only the
+  // projected active version, which has the same fields as an inbound group.
+  function alternativesFor(k, id, current, history) {
+    const prior = history.get(id)
+    if (!prior) return []
+    const active = json(current)
+    if (prior.active === active) return prior.others
+    const saved = prior.others.filter(rows => signature(k, rows) !== active)
+    const previous = prior.rows || JSON.parse(prior.active).map(row => transferred(k, row))
+    if (previous.length && previous.every(row => identity(k, row) === id)) saved.push(previous)
+    return saved
   }
   function compare(local, packets, source) {
     const send = {}, receive = empty()
@@ -143,9 +164,8 @@
           continue
         }
         if (current || variants.length > 1) {
-          const saved = source?.history.get(id)
-          const known = saved && json(current) === saved.active ? saved.others : []
-          const prior = new Set(known.map(rows => json(rows.map(row => project(k, row, false)))))
+          const known = source ? alternativesFor(k, id, current, source.history) : []
+          const prior = new Set(known.map(rows => signature(k, rows)))
           const unseen = variants.filter(group => !prior.has(json(group)))
           if (unseen.length) choices.push({k, id, current, variants:unseen})
         } else {
@@ -272,14 +292,26 @@
       const state = tx.objectStore('state')
       const practice = tx.objectStore('practice')
       const local = state.get('local')
-      const archive = mode === 'readonly' && state.get('handoff.variants')
       const events = practice.getAll()
       let result, error
       tx.oncomplete = () => resolve(result)
       tx.onabort = () => reject(error || tx.error || new HandoffError('Local update interrupted. Retry the transfer.'))
-      events.onsuccess = () => {
-        try { result = visit(local.result, events.result, state, practice, archive?.result) }
+      function complete(archive) {
+        try { result = visit(local.result, events.result, state, practice, archive) }
         catch (e) { error = e; tx.abort() }
+      }
+      events.onsuccess = () => {
+        const profile = local.result?.handoffProfile
+        if (mode !== 'readonly' || typeof profile !== 'string') return complete()
+        // A confirmed backup restore can switch profiles and a later rollback
+        // can switch back. Never overwrite another profile's alternatives.
+        const archive = state.get(['handoff.variants', profile])
+        archive.onsuccess = () => {
+          if (archive.result) return complete(archive.result)
+          // The first archive format had a single, profile-tagged slot.
+          const legacy = state.get('handoff.variants')
+          legacy.onsuccess = () => complete(legacy.result)
+        }
       }
     })
   }
@@ -293,7 +325,10 @@
     })
   }
   function transferred(k, e) {
-    return k === 'practice' ? {...e, key: wordKey(e.word)} :
+    return k === 'practice' ? {...e, key: wordKey(e.word),
+      // The original routine keeps a miss for scheduling. An explicit skip
+      // cannot become a checked vocabulary answer when private text is stripped.
+      ...(e.effort === 'Forgot' && e.ok === false ? {skipped:true} : {})} :
       {...e, reason: 'Transferred result', source: 'handoff', inputMode: '—'}
   }
   // Replace a group at its original position. Keep complete local records (including
@@ -305,15 +340,18 @@
       const active = k === 'practice' ? log : local.course.events
       const existing = groups(k, active)
       const replacements = new Map()
+      const positions = new Map(active.map((row,index) => [row,index]))
+      const removed = new Set()
       for (const {id, current, variants, choice, saved} of selected) {
         const old = existing.get(id) || []
         const prior = history.get(id)
-        const alternatives = prior && prior.active === json(current) ? prior.others.slice() : []
+        const alternatives = alternativesFor(k, id, current, history).slice()
+        const offsets = new Map(prior?.offsets)
         let chosen = old
         if (saved) {
-          check(alternatives.includes(choice), stale)
-          chosen = choice
-          alternatives.splice(alternatives.indexOf(choice), 1)
+          const i = alternatives.findIndex(rows => signature(k,rows) === signature(k,choice))
+          check(i >= 0, stale)
+          chosen = alternatives.splice(i, 1)[0]
         } else {
           for (const variant of variants) {
             const imported = variant.map(e => transferred(k, e))
@@ -323,20 +361,30 @@
         }
         if (chosen !== old && old.length) alternatives.push(old)
         check(chosen.length)
-        history.set(id, {active:json(chosen.map(e => project(k, e, false))), others:alternatives})
+        history.set(id, {active:signature(k,chosen), rows:chosen, others:alternatives, offsets})
         if (!old.length) {
           for (const row of choice) receive[k].push(row)
-        } else if (chosen !== old) replacements.set(id, chosen)
+        } else if (chosen !== old) {
+          // Same-time contacts can be interleaved with other groups. Remember
+          // the spacing relative to the first row, even across older inserts.
+          const first = positions.get(old[0])
+          const slots = old.map(row => positions.get(row) - first)
+          if (slots.length > 1) offsets.set(old, slots)
+          const restore = offsets.get(chosen)
+          offsets.delete(chosen)
+          for (const row of old) removed.add(row)
+          chosen.forEach((row,i) => {
+            const index = Math.min(active.length, first + (restore?.[i] ?? slots[Math.min(i,slots.length-1)]))
+            if (!replacements.has(index)) replacements.set(index, [])
+            replacements.get(index).push(row)
+          })
+        }
       }
       if (replacements.size) {
         const updated = []
-        for (const row of active) {
-          const id = identity(k, row)
-          if (!replacements.has(id)) updated.push(row)
-          else {
-            for (const item of replacements.get(id)) updated.push(item)
-            replacements.set(id, [])
-          }
+        for (let i = 0; i <= active.length; i++) {
+          for (const item of replacements.get(i) || []) updated.push(item)
+          if (i < active.length && !removed.has(active[i])) updated.push(active[i])
         }
         if (k === 'practice') log = updated
         else local.course.events = updated
@@ -432,7 +480,7 @@
           json(data.research) === json(source.local.research) &&
           (!practiceChanged || json(data.sessions) === json(local.sessions)) &&
           (!courseChanged || baseline === beforeCourse(data.course)), stale)
-        if (decisions.length) state.put({profile:local.handoffProfile, history}, 'handoff.variants')
+        if (decisions.length) state.put({profile:local.handoffProfile, history}, ['handoff.variants',local.handoffProfile])
         if (practiceChanged) {
           // The app reads contacts in primary key order. Rebuild only for
           // insertions or replacements, atomically with the alternatives.
@@ -695,10 +743,10 @@
         const trials = trialWords(source.local)
         for (const k of allowed) {
           for (const [id, current] of groups(k, source.rows[k])) {
-            const saved = source.history.get(id)
-            if (saved?.active !== json(current)) continue
+            const alternatives = alternativesFor(k, id, current, source.history)
+            if (!alternatives.length) continue
             if (k === 'practice' && trials.has(wordKey(current[0].word))) continue
-            choices.push({k, id, current, variants:saved.others, saved:true})
+            choices.push({k, id, current, variants:alternatives, saved:true})
           }
         }
       }

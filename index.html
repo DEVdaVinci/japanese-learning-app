@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="course-version" content="0.5.2">
+<meta name="course-version" content="0.5.3">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Japanese Learning App</title>
 <link rel="manifest" href="app.webmanifest">
@@ -1682,6 +1682,7 @@ function openStorage(){
     tx.oncomplete=()=>{
       try{
         if(window.StartupRecovery?.requested())return StartupRecovery.open(db)
+        window.Recovery?.checkStartup?.(saved.result,events.result)
         if(saved.result) data=saved.result
         data.prefs??=defaults()
         data.plans??={}
@@ -2278,7 +2279,7 @@ function render(focus=true){
                correction,summary,paused}
   const screenBody=pages[screen]()
   app.innerHTML=topBar()+`<main class="${data.run?'focus':''}">${screenBody}</main>
-    <footer><span>Saved on this device</span><span>Japanese Learning App · 0.5.2</span></footer>`
+    <footer><span>Saved on this device</span><span>Japanese Learning App · 0.5.3</span></footer>`
   if(screen==='course')Study.bind()
   if(focus){
     const h=app.querySelector('h1')

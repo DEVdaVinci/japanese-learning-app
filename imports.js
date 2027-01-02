@@ -33,7 +33,9 @@
         start = false
       }
     }
-    return separators.find(d => found.has(d))
+    // Tabs identify spreadsheet columns. Otherwise favour the first boundary
+    // so punctuation in a meaning (猫;cat, feline) stays in the second field.
+    return found.has('\t') ? '\t' : found.values().next().value
   }
 
   // Preserve commas, doubled quotes and line breaks inside quoted fields.
@@ -101,7 +103,7 @@
     const japaneseColumn = header.findIndex(v => /^(ja|jp|japanese|日本語)$/.test(v))
     const englishColumn = header.findIndex(v => /^(en|english|英語)$/.test(v))
     const ja = japaneseColumn >= 0 ? japaneseColumn
-      : header.findIndex(v => /^(kanji|kana|漢字|単語|expression|front|word)$/.test(v))
+      : header.findIndex(v => /^(kanji|kana|かな|カナ|仮名|漢字|単語|expression|front|word)$/.test(v))
     const en = englishColumn >= 0 ? englishColumn
       : header.findIndex(v => /^(meaning|translation|意味|back|definition)$/.test(v))
     const named = ja >= 0 && en >= 0
@@ -346,6 +348,7 @@
 
   let current = null
   let pendingPhoto = null
+  const discardReply = () => {}
 
   window.photoResult = (text, error) => {
     const finish = pendingPhoto
@@ -551,8 +554,16 @@
       get('clear').hidden = !lines.length
       get('legacy').hidden = !!tracking && !lines.length
     }
+    // Android returns one untagged response. Keep the bridge busy until that
+    // response arrives, but release the old dialog and any abandoned draft.
+    function abandonPhoto() {
+      if (!pendingPhoto || method !== 'photo') return
+      pendingPhoto = discardReply
+      status.textContent = ''
+    }
     function cleanup() {
       if (current !== dialog) return
+      abandonPhoto()
       clock.pause()
       if (started && !finished) {
         finished = true
@@ -582,6 +593,7 @@
     }
     trackEdit(source)
     source.oninput = event => {
+      abandonPhoto()
       name.oninput()
       if (sourceMethod && editing?.input === source) editing.changed = true
       if (!source.value.trim()) sourceMethod = null
@@ -595,6 +607,7 @@
 
     function choose(value) {
       sourceError.textContent = ''
+      if (method !== value) abandonPhoto()
       method = value
       for (const button of dialog.querySelectorAll('[data-method]')) {
         button.setAttribute('aria-pressed', String(button.dataset.method === value))
@@ -782,6 +795,7 @@
       const file = event.target.files[0]
       if (!file) return
       start()
+      origins.add('file')
       error.textContent = ''
       sourceError.textContent = ''
       status.textContent = 'Reading file…'
@@ -809,6 +823,8 @@
         sourceError.textContent = 'Wait for the previous photo to finish.'
         return
       }
+      // A fallback list includes the time spent waiting, even if recognition fails.
+      origins.add('photo')
       status.textContent = 'Waiting for the photo…'
       pendingPhoto = (text, problem) => {
         if (current !== dialog) return
@@ -818,7 +834,6 @@
           return
         }
         sourceError.textContent = ''
-        if (method !== 'photo') choose('photo')
         try { append(text, 'photo') } catch (e) { sourceError.textContent = e.message }
       }
       try { window.StudyPhoto.pick() }

@@ -178,6 +178,8 @@ def main():
     if args.apk:
         add("supplied APK assets", [*PYTHON, str(ROOT / "check-release.py"), "--package-only", str(args.apk.resolve())])
     if args.browser:
+        if env.get("WEB_ZIP"):
+            add("cold offline web ZIP", [node, "zip-offline-check.cjs"], True)
         if env.get("PREVIOUS_WEB_ZIP"):
             add("prior web profile upgrade", [node, "prev-release-upgrade.cjs"], True)
         for script in BROWSER:

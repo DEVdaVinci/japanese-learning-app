@@ -53,6 +53,8 @@ test('damaged startup stays read-only through preview, archives and restores ato
       const state = tx.objectStore('state')
       state.put({revision: 14, lists: null, name, playbackLog: [{status: 'started'}]}, 'local')
       state.put({at: name}, 'recovery.last')
+      state.put({file: name}, 'recovery.previous')
+      state.put({file: name, base: null}, 'recovery.pending')
       state.put(123, 'unrelated')
       tx.objectStore('practice').add({answer: name})
       tx.oncomplete = resolve
@@ -109,5 +111,29 @@ test('damaged startup stays read-only through preview, archives and restores ato
     await page.reload()
     await button('raw').waitFor()
     assert.deepEqual(await stored(), after)
+    await click('close')
+    // A partial IndexedDB migration can leave normal-looking lists next to a
+    // history row with a mismatched identity. Catch it before playback repair
+    // writes a new revision or the practice index groups contacts incorrectly.
+    await page.evaluate(() => new Promise((resolve,reject)=>{
+      const tx = db.transaction(['state','practice'],'readwrite')
+      const state = tx.objectStore('state')
+      const profile = state.get('local')
+      profile.onsuccess = () => {
+        profile.result.playbackLog = [{status:'started',word:'synthetic',lang:'ja',
+          requestedAt:1700000000000,source:'device speech'}]
+        state.put(profile.result,'local')
+      }
+      tx.objectStore('practice').add({kind:'model',word:['あ','synthetic'],key:'wrong',
+        at:1700000000000,method:'Adaptive',ms:1})
+      tx.oncomplete=()=>resolve()
+      tx.onabort=()=>reject(tx.error)
+    }))
+    const inconsistent = await stored()
+    await page.goto(origin)
+    await page.reload()
+    await button('raw').waitFor()
+    assert.equal(await page.evaluate(()=>ready),false)
+    assert.deepEqual(await stored(), inconsistent)
     assert.deepEqual(errors, [])
   })

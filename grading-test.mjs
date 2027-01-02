@@ -56,6 +56,39 @@ test('distinguishes missing evidence from skipping and known variants', () => {
   assert.equal(check(meaning, '　 ').verdict, 'skipped')
 })
 
+test('course number checks preserve the requested notation and script', () => {
+  const browser = vm.createContext({})
+  browser.window = browser
+  for (const file of ['course.js','kana.js','practical.js','grading.js','course-fixes.js','answer-repairs.js']) {
+    vm.runInContext(readFileSync(new URL(file, import.meta.url), 'utf8'), browser, {filename:file})
+  }
+  const {Course, Kana, CourseFixes, AnswerRepairs, StrictGrade} = browser
+  CourseFixes(Course, Kana)
+  AnswerRepairs(Course, Kana)
+  const numbers = Course.find(p => p.id==='numbers').units
+  const verdict = (q, input) => StrictGrade.check(q, input).verdict
+  const clock = numbers[2].questions.find(q => q.skill==='reading')
+  for (const answer of ['9:30','09:30','　０９：３０ ']) assert.equal(verdict(clock, answer),'correct',answer)
+  for (const answer of ['9:03','21:30','09:3','９３０','⑨:30']) {
+    assert.equal(verdict(clock, answer),'incorrect',answer)
+  }
+  const number = numbers[0].questions.find(q => q.skill==='writing')
+  assert.equal(verdict(number,'し\u3099ゅうきゅう'),'correct')
+  assert.equal(verdict(number,'　じゅうきゅう '),'correct')
+  for (const answer of ['ジュウキュウ','じゅうきゆう','じゅきゅう','じゅうく','じゅう きゅう','十九']) {
+    assert.equal(verdict(number,answer),'incorrect',answer)
+  }
+  const code = numbers[0].questions.find(q => q.skill==='listening')
+  assert.equal(verdict(code,'０２７４'),'correct')
+  for (const answer of ['274','0274円','02 74','０②７４','〇二七四']) {
+    assert.equal(verdict(code,answer),'incorrect',answer)
+  }
+  // The clock and code have finite formats. English number descriptions remain open.
+  const thousand = Course.find(p=>p.id==='kanji').units[11].questions.find(q=>q.skill==='reading')
+  assert.equal(verdict(thousand,'１，０００'),'correct')
+  assert.equal(verdict(thousand,'a grand'),'unverified')
+})
+
 function loadKana() {
   const browser = vm.createContext({window:{}})
   for (const file of ['kana.js','grading.js','course-fixes.js']) {

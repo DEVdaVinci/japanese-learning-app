@@ -211,7 +211,8 @@
 
   // The clip library is shared by installations that restore a different study
   // profile. Require the exact pair in both lists before changing eligibility.
-  // Never copy this temporary scheduling overlay into recorded result fields.
+  // Only scheduling and delayed eligibility use this overlay. Dates, labels
+  // and the saved prior-word and prior-recording flags stay profile-specific.
   function scheduledContacts(clips, prompts, words, privateStarts) {
     const times = {...words}
     for (const {id,word} of clips) {
@@ -484,6 +485,7 @@
             try {
               const saved = {...record,id:crypto.randomUUID()}
               await referenceStore(store => store.put(saved,key))
+              if (!saved.last) privateStarts.delete(key)
               if (file === blob) clear()
               notice('Personal clip saved locally.')
               await refresh()
@@ -551,7 +553,7 @@
       const { rate, plays } = steps[stage]
       Object.assign(round, { item, stage, rates: [], started: null, answered: false,
         priorWord: prior.words[item.id] != null, priorClip: prior.recordings[item.id] != null,
-        due: dueAt(previous, prior.words[item.id]), options: skill === 'meaning' ? choices(item, clips) : [] })
+        due: dueAt(previous, schedule()[item.id]), options: skill === 'meaning' ? choices(item, clips) : [] })
       panel.innerHTML = `<div class="band"><span class="kicker">${modes[mode]} · ${round.results.length + 1} of ${round.items.length}</span>
         ${button('end', 'End round')}</div>
         <h3>${skills[skill]}</h3>

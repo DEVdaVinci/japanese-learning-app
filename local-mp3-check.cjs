@@ -130,6 +130,29 @@ async function main() {
     assert.equal(await keep.isChecked(),false)
     await noProfileWrites()
 
+    // A recent private play also blocks delayed credit in a mixed assessment.
+    // The public result can describe the lesson recording, never the private file.
+    await action('setup').click()
+    await page.evaluate(id => {
+      synthetic.ear.events.push({id,skill:'kana',at:Date.now()-2*86400000,ok:true})
+    },id)
+    await lab.locator('[name=mode]').selectOption('assessment')
+    await lab.locator('[name=skill]').selectOption('kana')
+    await lab.locator('[name=priority]').selectOption('due')
+    assert.equal(await action('start').isEnabled(),false)
+    await lab.locator('[name=priority]').selectOption('mixed')
+    await page.route(origin+'/audio/'+id+'.mp3',route => route.fulfill({body:mp3.buffer,contentType:'audio/mpeg'}))
+    await action('start').click()
+    await action('play').click()
+    await lab.locator('input[name=kana]').fill(ja)
+    await lab.locator('button[type=submit]').click()
+    const score = await page.evaluate(() => synthetic.ear.events.at(-1))
+    assert.equal(score.ok,true)
+    assert.equal(score.delayed,false,'Mixed assessment credited a just-replayed prompt as delayed')
+    assert.equal(score.priorClip,false)
+    assert.doesNotMatch(JSON.stringify(score),/fixture|mp3|reference|blob|private/i)
+    assert.deepEqual(errors,[])
+
     // Same Japanese spelling, different meaning. A removed prompt can still be deleted.
     await open('other')
     await checkFresh(true)
@@ -152,8 +175,27 @@ async function main() {
     await checkFresh(true)
     await personal()
     await empty.waitFor()
+    // Replacement and removal must also update the *open* lab without a reload.
+    async function saveSynthetic(heard) {
+      await select.selectOption('1')
+      await upload.setInputFiles(mp3)
+      if (heard) await play(1)
+      await keep.check()
+      await action('keep').click()
+      await lab.getByText(heard ? /1 playback starts/ : /0 playback starts/).waitFor()
+      await action('setup').click()
+      assert.equal(await action('start').isEnabled(),!heard)
+      await personal()
+    }
+    await saveSynthetic(true)
+    await saveSynthetic(false)
+    await saveSynthetic(true)
+    await action('remove').click()
+    await empty.waitFor()
+    await action('setup').click()
+    assert.ok(await action('start').isEnabled())
     await noProfileWrites()
-    console.log('PASS local MP3 preview, opt-in, speed, private history, exact pair, orphan removal and fresh eligibility')
+    console.log('PASS local MP3 preview, opt-in, speed, private history, exact pair, mixed delay, replacement and removal')
   } finally { await browser.close() }
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

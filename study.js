@@ -18,10 +18,48 @@
     ...q,key:p.id+'/'+n+'/'+i,unit:p.id+'/'+n,chapter:p.id,section:u.title
   }))))
   const identity=q=>q.key
-  const latest=(list)=>new Map(list.filter(e=>e.verified).map(e=>[e.key,e]))
+  const reviewKey=key=>key.replace(/\/alternate$/,'/recognition')
+  const baseKey=key=>key.replace(/\/(?:alternate|reading|recognition)$/,'')
+  const bankFor=items=>new Map(items.map(q=>[q.key,q]))
+  function independent(e,bank){
+    const q=bank.get(baseKey(e.key))
+    if(!q||e.unit!==q.unit||q.free||q.assisted||e.skill==='speaking'||e.verified!==true||
+      !['correct','incorrect'].includes(e.verdict)||e.assisted||e.selfChecked||e.selfRated||
+      e.hinted||e.skipped||e.readInstead||e.unverified)return false
+    if(e.key!==q.key)return e.skill==='recognition'&&e.choice===true&&q.skill==='kana spelling'&&!e.key.endsWith('/reading')
+    if(q.skill!==e.skill||e.choice&&!q.choices)return false
+    return e.skill!=='listening'||(Number.isInteger(e.plays)&&e.plays>0&&
+      ['recording','packaged speech','device speech'].includes(e.source))
+  }
+  function latest(list){
+    const byKey=new Map()
+    for(const e of list)if((byKey.get(e.key)?.at??-Infinity)<=e.at)byKey.set(e.key,e)
+    return byKey
+  }
+  function independentHistory(events,items){
+    const bank=bankFor(items)
+    return latest(events.filter(e=>independent(e,bank)))
+  }
+  // Count only prompts the ordinary review route can actually open. Reserved
+  // questions are used once, exclusively by the seven-day check.
   function due(){
-    const items=latest(state().events)
-    return [...items.values()].filter(e=>e.due && e.due<=Date.now()).sort((a,b)=>a.due-b.due)
+    const events=state().events,now=Date.now()
+    if(!events.some(e=>e.due&&e.due<=now))return []
+    const bank=bankFor(questions())
+    const scheduled=new Map()
+    for(const e of events){
+      if(e.verified!==true&&e.verdict!=='skipped')continue
+      const key=reviewKey(e.key),q=bank.get(baseKey(key))
+      if(!q||q.free||q.skill==='speaking'||window.Followup?.reserved(q))continue
+      if(key.endsWith('/reading')){
+        if(q.skill!=='listening'||e.skill!=='reading')continue
+      }else if(key.endsWith('/recognition')){
+        if(q.skill!=='kana spelling'||e.skill!=='recognition'||e.choice!==true)continue
+      }else if(e.skill!==q.skill)continue
+      if((scheduled.get(key)?.at??-Infinity)<=e.at)scheduled.set(key,e)
+    }
+    return [...scheduled.values()].filter(e=>e.due&&e.due<=now)
+      .sort((a,b)=>a.due-b.due||Number(b.verified)-Number(a.verified))
   }
   function entry(){
     if(data.run)return ''
@@ -51,7 +89,7 @@
   }
   function readiness(){
     const s=state(),items=questions().filter(q=>['hira','kata'].includes(q.chapter))
-    const byKey=latest(s.events.filter(e=>!e.assisted&&!e.choice))
+    const byKey=independentHistory(s.events,items)
     const parts=[['Hiragana',q=>q.chapter==='hira'&&q.skill==='kana reading'&&q.audio?.length===1],
       ['Katakana',q=>q.chapter==='kata'&&q.skill==='kana reading'&&q.audio?.length===1],
       ['Combinations',q=>q.skill==='kana reading'&&q.audio?.length>1]]
@@ -86,7 +124,7 @@
       '<p>'+ (readyFor.ready?'Initial check passed. Try a new Lesson 3 phrase.':'Aim for '+s.settings.threshold+'% on ten different prompts per area. A gap stays available for practice as you advance.')+'</p>'+act('kanaCheck','Check selected gaps')+act('options','Change goals')+act('guidance','Progression settings'))
   }
   function packView(){
-    const s=state(),p=packs()[which], events=latest(s.events.filter(e=>!e.assisted))
+    const s=state(),p=packs()[which], events=independentHistory(s.events,questions())
     const vocab=which>=4&&which<=6?data.lists.map((l,i)=>l.id?.startsWith('genki3-'+(which-4)+'-')?act('words/'+i,l.name.split(' · ').at(-1)):'').join(''):''
     return heading('Course',p.title)+act('path','← All activities')+
       (vocab?card('<h2>Vocabulary preparation</h2><p>Choose a group to practise first or go directly to a lesson section.</p><div class="actions">'+vocab+'</div>'):'')+
@@ -137,10 +175,10 @@
   }
   function report(){
     const s=state(),events=s.events
-    const counts=new Map()
+    const counts=new Map(),bank=bankFor(questions())
     for(const e of events){
       const row=counts.get(e.skill)||{n:0,ok:0,delay:0,held:0,fresh:0,open:0}
-      if(e.verified&&!e.assisted){
+      if(independent(e,bank)){
         row.n++
         if(e.verdict==='correct')row.ok++
         if(e.delayed){row.delay++;if(e.verdict==='correct')row.held++}
@@ -148,7 +186,7 @@
       }else row.open++
       counts.set(e.skill,row)
     }
-    const seen=latest(events.filter(e=>!e.assisted))
+    const seen=latest(events.filter(e=>independent(e,bank)))
     return heading('Evidence','Course progress')+
       card('<h2>Textbook progress</h2>'+facts(packs().filter(p=>p.id.startsWith('lesson-')).map(p=>[p.title,p.units.filter((u,n)=>s.completed.includes(unitKey(p,n))).length+' / '+p.units.length]))+
       '<p>Completion tracks the course checklist. A missed review adds practice while completed sections stay complete.</p>')+
@@ -158,14 +196,14 @@
       card('<h2>Kana coverage</h2>'+readiness().stats.map(t=>'<details><summary>'+t.title+' · '+t.answers.length+' of '+t.group.length+' checked</summary>'+
         t.group.map(q=>{const item=seen.get(q.key);return esc(q.audio||q.answers[0])+' · '+(!item?'untested':item.verdict!=='correct'?'review':item.delayed?'verified later':'correct once')}).join('　')+'</details>').join(''))+
       (window.Followup?.view(s,questions())||'')+
-      card('<h2>Recent activity</h2>'+events.slice(-35).reverse().map(activityDetail).join(''))
+      card('<h2>Recent activity</h2>'+events.slice(-35).reverse().map(e=>activityDetail(e,bank)).join(''))
   }
-  function activityDetail(e){
+  function activityDetail(e,bank){
     const section=(title,value)=>value?'<p><b>'+esc(title)+'</b> '+esc(String(value))+'</p>':''
     const original=e.original?section('Original grade',e.original)+section('Initial explanation',e.originalReason)+section('Initial schedule',e.originalRationale):''
     const rating=e.selfChecked?section('Personal rating',e.rating):''
     const key=Array.isArray(e.reference)?e.reference.join(' / '):''
-    const support=e.assisted?'Assisted practice':e.original?'Disputed attempt':!e.verified?'Ungraded practice':'Independent attempt'
+    const support=e.assisted?'Assisted practice':e.original?'Disputed attempt':!e.verified?'Ungraded practice':independent(e,bank)?'Independent attempt':'Evidence incomplete'
     return '<details><summary>'+esc(e.skill)+' · '+esc(e.verdict)+' · '+date(e.at)+'</summary>'+
       section('Prompt',e.prompt)+section('Your response',e.input)+section('Reference',key)+original+rating+
       section('Feedback',e.reason)+section('Explanation',e.explanation)+section('Next practice',e.rationale)+
@@ -177,7 +215,8 @@
     const result=[]
     if(count)result.push({id:'due',title:'Delayed checks',category:'review',minutes:Math.min(20,count),reason:count+' delayed checks ready.'})
     if(n)result.push({id:'unit/'+n.i+'/'+n.n,title:n.unit.title,category:'lesson',minutes:8,reason:'Next in your chosen course sequence.'})
-    const heard=state().events.filter(e=>e.skill==='listening'&&e.verified&&!e.assisted).slice(-5)
+    const bank=bankFor(questions())
+    const heard=state().events.filter(e=>e.skill==='listening'&&independent(e,bank)).sort((a,b)=>a.at-b.at).slice(-5)
     result.push({id:'ear',title:'Listen and respond',category:'listening',minutes:5,reason:heard.length?
       heard.filter(e=>e.verdict==='incorrect').length+' misses across '+heard.length+' recent checks.':'Establish your listening level.'})
     result.push({id:'vocab',title:data.lists[data.selected].name,category:'vocab',minutes:5,reason:'Practise the current vocabulary list.'})
@@ -247,7 +286,7 @@
     if(node)node.textContent='Playback unavailable. Choose “Read instead” to practise without a listening score.'
   }
   function needsPack(run){
-    return !!(run?.courseVersion&&window.Packs?.version&&run.courseVersion!==window.Packs.version)
+    return !!(run?.courseVersion&&window.Packs?.version&&run.courseVersion!==window.Packs.version&&!window.Packs.accepts?.(run.courseVersion))
   }
   function sound(text,assessment=false){
     stopAudio()
@@ -312,7 +351,7 @@
     const info=s.grade, oral=q.skill==='speaking', spelling=q.skill==='kana spelling'
     const independent=s.kind==='Test out'||s.kind==='Placement'
     const defer=independent&&s.pos+1<s.queue.length
-    const useChoice=!!q.choices||spelling&&s.mode==='avoid'
+    const useChoice=!!q.choices||spelling&&!!s.alternatives
     const audio=q.skill==='listening'
     const missing=audio&&needsPack(s)&&!s.text&&!info
     const bank=q.choices||(useChoice?s.alternatives:[])
@@ -371,9 +410,10 @@
     const gaps=checked.filter(e=>e.verdict==='incorrect')
     const next=nextUnit()
     const activities=listUnits()
+    const bank=bankFor(questions())
     const suggestion=activities.find(u=>u.key===gaps[0]?.unit)||next
     return heading(run.kind,complete?'Section completed':incomplete?'Progress saved':'Practice summary')+
-      (['Test out','Placement'].includes(run.kind)?card('<h2>Review your answers</h2>'+run.results.map(activityDetail).join('')):'')+
+      (['Test out','Placement'].includes(run.kind)?card('<h2>Review your answers</h2>'+run.results.map(e=>activityDetail(e,bank)).join('')):'')+
       (run.kind==='Placement'?window.Placement?.result(data,run,listUnits())||'':'')+
       card(facts([['Verified correct',passed+' / '+checked.length],['Ungraded',run.results.length-checked.length],['Time',duration(run.results.reduce((n,e)=>n+e.ms,0))]])+
       '<p>'+(gaps.length?'Focus on '+esc(gaps[0].skill)+' in '+esc(gaps[0].section)+'. Review other skills separately.':checked.length?'Follow up after a delay to check retention.':'No independently verified result yet.')+'</p>'+
@@ -390,12 +430,16 @@
       Object.assign(attempt,{verdict:'unverified',close:false,reason:'Ungraded practice.'})
     const skill=s.text?'reading':s.alternatives?'recognition':q.skill
     const evidenceKey=q.key+(s.text?'/reading':s.alternatives?'/recognition':'')
-    const history=profile.events.filter(e=>e.key===evidenceKey&&e.skill===skill&&e.verified)
-    const previous=history.at(-1)
+    const history=profile.events.filter(e=>reviewKey(e.key)===evidenceKey&&e.skill===skill&&e.verified)
+    const previous=history.reduce((last,e)=>!last||e.at>=last.at?e:last,null)
     const verified=['correct','incorrect'].includes(attempt.verdict)
     const assisted=!!(kind==='model'||q.assisted||q.free||s.text||s.assisted)
-    const lastContact=profile.events.findLast(e=>e.unit===q.unit)
-    const delayed=!!lastContact&&s.started-lastContact.at>=profile.settings.interval*day&&!assisted&&verified
+    // Routine retention needs earlier independent evidence for this exact skill.
+    // Reordering events on transfer must never make a recent exposure disappear.
+    const promptBank=bankFor([q])
+    const prior=history.some(e=>independent(e,promptBank))
+    const lastContact=profile.events.reduce((last,e)=>e.unit===q.unit?Math.max(last,e.at):last,0)
+    const delayed=prior&&s.started-lastContact>=profile.settings.interval*day&&!assisted&&verified
     const item={...attempt,key:q.key,unit:q.unit,section:q.section,skill,at,startedAt:s.started,ms:s.elapsed+(s.active?Math.max(0,at-s.active):0),
       verified,assisted,delayed,choice:!!(q.choices||s.alternatives),inputMode:s.alternatives?'choice':s.mode,
       transfer:!assisted&&(/^Transfer/i.test(q.prompt)&&!previous||!!q.formId&&!profile.events.some(e=>e.formId===q.formId)),source:s.source||'text',kind:s.kind,input,plays:s.plays||0}
@@ -404,10 +448,15 @@
     item.prompt=q.prompt
     item.reference=q.answers.slice()
     if(s.kind==='Test out'||s.kind==='Placement')item.explanation=q.feedback
-    item.rule='strict-1'
+    item.rule='strict-2'
     const next=StrictGrade.review(history,item,{maxDays:profile.settings.maxDays})
     Object.assign(item,next)
-    if(item.close&&profile.settings.policy==='adaptive'&&previous?.interval>2&&previous.verdict==='correct'){
+    if(window.Followup?.reserved(q)||q.free||q.skill==='speaking'){
+      item.due=null
+      item.interval=0
+      item.rationale='Practice this skill with other prompts.'
+    }
+    if(item.due&&item.close&&profile.settings.policy==='adaptive'&&previous?.interval>2&&previous.verdict==='correct'){
       item.interval=Math.min(profile.settings.maxDays,Math.round(previous.interval/2))
       item.due=at+day*item.interval
       item.rationale='Close error after previous success. Verify the spelling again in '+item.interval+' days.'
@@ -429,8 +478,7 @@
     Object.assign(s,{started:Date.now(),elapsed:0,active:Date.now(),grade:null,draft:'',assisted:false,
       alternatives:null,plays:0,text:false,source:null,script:q.script})
     if(q.transcript){s.text=true;s.source='transcript';s.assisted=true}
-    if(q.forceChoice)s.mode='avoid'
-    if(s.mode==='avoid'&&q.skill==='kana spelling'){
+    if((q.forceChoice||s.mode==='avoid')&&q.skill==='kana spelling'){
       const similar=questions().filter(p=>p.chapter===q.chapter&&p.skill===q.skill&&p.unit===q.unit&&p.key!==q.key)
       s.alternatives=shuffled([...new Set([q.answers[0],...shuffled(similar).slice(0,3).map(p=>p.answers[0])])])
       if(s.alternatives.length<2){s.alternatives=null;s.mode='board'}
@@ -511,7 +559,7 @@
     }else if(key==='short'||key==='full'||key==='self')chooseStart(key)
     else if(key==='resumeCheck'){if(!run){s.session=s.assessment;s.assessment=null;tab='session'}}
     else if(key==='kanaCheck'){
-      const seen=latest(s.events)
+      const seen=independentHistory(s.events,items)
       const queue=readiness().stats.flatMap(t=>shuffled(t.group).sort((a,b)=>Number(seen.get(a.key)?.verdict==='correct')-Number(seen.get(b.key)?.verdict==='correct')).slice(0,10))
       begin(queue,'Kana check')
     }else if(key==='followup'){

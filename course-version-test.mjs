@@ -41,7 +41,7 @@ function loadPack(data,version,...questions) {
   context.window = context
   vm.runInContext(source('grading.js'),context)
   vm.runInContext(source('field-review.js'),context)
-  vm.runInContext(source('study.js').replace('window.Study={','window.Study={route,'),context)
+  vm.runInContext(source('study.js').replace('window.Study={','window.Study={route,due,independentHistory,questions,'),context)
   const {Study} = context
   Study.resume()
   return {click:Study.route,Study,played}
@@ -53,6 +53,222 @@ const replacement = {...original,prompt:'Choose the new animal.',audio:'いぬ',
 const reading = {skill:'reading',prompt:'Read the first word.',answers:['cat'],
   choices:['cat','dog'],complete:true,feedback:'First explanation.'}
 const second = {...reading,prompt:'Read the second word.',answers:['dog'],feedback:'Second explanation.'}
+
+const day = 86400000
+const attempt = (q,at,extra={}) => ({
+  key:q.key, unit:q.unit, skill:q.skill, at, verified:true, verdict:'correct', choice:!!q.choices, ...extra
+})
+
+test('a first skip reaches ordinary review after the minimum delay and stays ungraded',async () => {
+  const local = profile()
+  const {click,Study} = load(local,reading)
+  await click('reviewPrompt/0/0/0')
+  await click('pass')
+  const skip = local.course.events[0]
+  assert.equal(skip.verdict,'skipped')
+  assert.equal(skip.verified,false)
+  assert.equal(skip.due,skip.at+day)
+  await click('next')
+  assert.equal(Study.due().length,0)
+  skip.at -= 2*day
+  skip.startedAt -= 2*day
+  skip.due -= 2*day
+  assert.equal(Study.due().length,1)
+  await click('due')
+  assert.equal(local.course.session.queue.length,1)
+  assert.equal(local.course.session.queue[0].key,skip.key)
+  await click('answer/0')
+  const retry = local.course.events.at(-1)
+  assert.equal(retry.verified,true)
+  assert.equal(retry.delayed,false,'A skip left no earlier independent answer')
+  assert.equal(Study.due().length,0)
+  assert.equal(skip.verdict,'skipped')
+})
+
+test('ordinary review hides retired, reserved, free and oral keys even from older profiles',async () => {
+  const local = profile()
+  const reserved = {...second,prompt:'Delayed check'}
+  const {click,Study} = load(local,reading,reserved,{...second,free:true},{...second,skill:'speaking'})
+  await click('unit/0/0')
+  const [normal,...excluded] = Study.questions()
+  local.course.events = [...excluded,{...normal,key:'sample/0/999'}].map(q => attempt(q,1,{due:2}))
+  assert.equal(Study.due().length,0)
+  local.course.events.push(attempt(normal,6,{due:Date.now()+day}),attempt(normal,3,{due:4}))
+  assert.equal(Study.due().length,0,'An older import cannot reopen a newer scheduled attempt')
+  local.course.events.push(attempt(normal,8,{due:9}))
+  await click('due')
+  assert.deepEqual(Array.from(local.course.session.queue,q=>q.key),[normal.key])
+})
+
+test('a reserved response stays exclusive to the seven-day check and never adds a second ordinary deadline',async () => {
+  const local = profile()
+  const reserved = {...second,prompt:'Delayed check'}
+  const {click,Study} = load(local,reading,reserved)
+  await click('unit/0/0')
+  const [q,later] = Study.questions()
+  local.course.events.push(attempt(q,Date.now()-8*day))
+  await click('followup')
+  const run = local.course.session
+  assert.equal(run.queue.length,1)
+  assert.equal(run.queue[0].key,later.key)
+  await click('answer/1')
+  assert.equal(run.grade.verified,true)
+  assert.equal(run.grade.followup,true)
+  assert.equal(run.grade.due,null)
+  assert.equal(run.grade.interval,0)
+  await click('next')
+  assert.equal(Study.due().length,0)
+})
+
+test('retention requires a prior check of this skill and no more recent contact, in either event order',async () => {
+  for (const scenario of ['same','other','wrongSkill','help','recent','recentImported','otherUnit']) {
+    const local = profile()
+    const {click,Study} = load(local,reading,second)
+    await click('reviewPrompt/0/0/0')
+    const run = local.course.session
+    const [q,other] = Study.questions()
+    const old = run.started - 8*day
+    const earlier = attempt(q,old)
+    const recent = attempt(other,run.started-1,{assisted:true})
+    const history = {same:[earlier],other:[attempt(other,old)],wrongSkill:[{...earlier,skill:'writing'}],
+      help:[{...earlier,assisted:true}],recent:[earlier,recent],recentImported:[recent,earlier],
+      otherUnit:[earlier,{...recent,key:'sample/1/0',unit:'sample/1'}]}
+    local.course.events = history[scenario]
+    const before = structuredClone(local.course.events)
+    await click('answer/0')
+    assert.equal(run.grade.delayed,scenario==='same'||scenario==='otherUnit',scenario)
+    assert.deepEqual(local.course.events.slice(0,-1),before)
+  }
+})
+
+test('a transferred listening verdict without confirmed playback cannot establish a delayed baseline',async () => {
+  for (const evidence of [{source:'handoff'},{source:'error',plays:1},{source:'recording',plays:0},
+    {source:'recording',plays:1}]) {
+    const local = profile()
+    const {click,Study} = load(local,original)
+    await click('reviewPrompt/0/0/0')
+    const run = local.course.session
+    const [q] = Study.questions()
+    const previous = attempt(q,run.started - 8*day,evidence)
+    local.course.events.push(previous)
+    const valid = evidence.source==='recording' && evidence.plays===1
+    assert.equal(Study.independentHistory([previous],[q]).size,valid?1:0)
+    await click('audio')
+    await click('answer/0')
+    assert.equal(run.grade.skill,'listening')
+    assert.equal(run.grade.verified,true)
+    assert.equal(run.grade.delayed,valid)
+  }
+})
+
+test('transcript reminders reopen in assisted reading and cannot resolve a listening reminder',async () => {
+  const local = profile()
+  const {click,Study} = load(local,original)
+  await click('unit/0/0')
+  const [q] = Study.questions()
+  const old = Date.now()-8*day
+  const listen = attempt(q,old,{source:'recording',plays:1,due:old+2*day})
+  const transcript = attempt(q,old,{key:q.key+'/reading',skill:'reading',source:'transcript',
+    assisted:true,due:old+day})
+  local.course.events.push(listen,transcript)
+  await click('due')
+  const run = local.course.session
+  assert.equal(run.queue.length,2)
+  assert.equal(run.queue[0].transcript,true)
+  assert.equal(run.text,true)
+  await click('answer/0')
+  assert.equal(run.grade.key,transcript.key)
+  assert.equal(run.grade.skill,'reading')
+  assert.equal(run.grade.assisted,true)
+  assert.equal(run.grade.delayed,false)
+  assert.equal(Study.due().length,1)
+  assert.equal(Study.due()[0].key,q.key)
+  await click('next')
+  assert.equal(run.text,false)
+  assert.equal(run.plays,0)
+  assert.equal(run.assisted,false)
+  await click('audio')
+  await click('answer/0')
+  assert.equal(run.grade.skill,'listening')
+  assert.equal(run.grade.delayed,false,'The transcript was just shown')
+  assert.equal(Study.due().length,0)
+})
+
+test('recognition and typed spelling keep independent timelines and separate review routes',async () => {
+  const local = profile()
+  const spelling = kana => ({skill:'kana spelling',prompt:'Type the character.',answers:[kana],complete:true})
+  const {click,Study} = load(local,spelling('あ'),spelling('い'))
+  await click('unit/0/0')
+  const [q] = Study.questions()
+  const old = Date.now()-8*day
+  const recognition = attempt(q,old,{key:q.key+'/recognition',skill:'recognition',choice:true,due:old+day})
+  local.course.events.push(recognition)
+  const history = Study.independentHistory(local.course.events,[q])
+  assert.equal(history.get(recognition.key),recognition)
+  assert.equal(history.has(q.key),false)
+  await click('due')
+  const run = local.course.session
+  assert.equal(run.queue[0].forceChoice,true)
+  assert.deepEqual(Array.from(run.alternatives),['あ','い'])
+  const choices = Study.view()
+  assert.match(choices,/data-path="answer\/0">あ<\/button>/)
+  assert.match(choices,/data-path="answer\/1">い<\/button>/)
+  assert.doesNotMatch(choices,/id="courseAnswer"/)
+  await click('answer/0')
+  assert.equal(run.grade.key,recognition.key)
+  assert.equal(run.grade.delayed,true)
+  assert.equal(Study.independentHistory(local.course.events,[q]).has(q.key),false)
+})
+
+test('forcing choices in review does not change the next typed spelling check',async () => {
+  const local = profile()
+  const spell = kana => ({skill:'kana spelling',prompt:'Spell it.',answers:[kana],complete:true})
+  const {click,Study} = load(local,spell('あ'),spell('い'))
+  await click('unit/0/0')
+  const [q,typed] = Study.questions()
+  const old = Date.now()-8*day
+  local.course.events.push(
+    attempt(q,old,{key:q.key+'/recognition',skill:'recognition',choice:true,due:old+day}),
+    attempt(typed,old,{due:old+2*day}))
+  await click('due')
+  const run = local.course.session
+  assert.match(Study.view(),/data-path="answer\/0">あ<\/button>/)
+  await click('answer/0')
+  await click('next')
+  assert.equal(run.queue[1].key,typed.key)
+  assert.equal(run.alternatives,null)
+  assert.match(Study.view(),/id="courseAnswer"/)
+  assert.doesNotMatch(Study.view(),/data-path="answer\//)
+})
+
+test('a legacy alternate kana key opens one recognition check and will not stay overdue after answering',async () => {
+  const spelling = kana => ({skill:'kana spelling',prompt:'Spell the sound.',answers:[kana],complete:true})
+  const local = profile()
+  const {click,Study} = load(local,spelling('あ'),spelling('い'),reading)
+  await click('unit/0/0')
+  const [q,,other] = Study.questions()
+  const old = Date.now()-8*day
+  const alias = attempt(q,old,{key:q.key+'/alternate',skill:'recognition',choice:true,due:old+day})
+  const originalRow = structuredClone(alias)
+  local.course.events.push(alias,
+    attempt(other,old,{key:other.key+'/alternate',skill:'recognition',choice:true,due:old+day}),
+    attempt(q,old,{key:q.key+'/alternate',skill:'reading',choice:false,due:old+day}),
+    attempt(other,old,{key:other.key+'/recognition',skill:'recognition',choice:true,due:old+day}))
+  assert.equal(Study.due().length,1,'Only the compatible kana choice result can open')
+  await click('due')
+  const run = local.course.session
+  assert.equal(run.queue.length,1)
+  assert.equal(run.queue[0].key,q.key)
+  assert.deepEqual(Array.from(run.alternatives),['あ','い'])
+  assert.match(Study.view(),/data-path="answer\/0">あ<\/button>/)
+  await click('answer/0')
+  assert.equal(run.grade.key,q.key+'/recognition')
+  assert.equal(run.grade.skill,'recognition')
+  assert.equal(run.grade.delayed,true)
+  assert.equal(Study.due().length,0,'The new recognition result replaces the old review deadline')
+  assert.deepEqual(alias,originalRow)
+  assert.equal(Study.independentHistory(local.course.events,[q]).has(q.key),false)
+})
 
 test('each recommendation opens its own prompt and an unaided answer leaves the unit incomplete',async () => {
   for(const i of [0,1]){

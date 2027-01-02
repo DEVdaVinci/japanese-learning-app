@@ -71,11 +71,15 @@
   function evidence(event, direct) {
     const skill = direct ? event.skill : legacySkill(event)
     if (!Object.hasOwn(skills,skill) && skill !== 'recognition') return null
-    const heard = direct ? event.played : event.plays?.some(p => p.lang === 'ja')
+    // Older confirmations omit the word key. When present it must identify
+    // this prompt, not a neighbouring word heard in the same practice block.
+    const heard = direct ? event.played === true :
+      event.plays?.some(p => p.lang === 'ja' && (!p.word || p.word === event.key))
     let reason = ''
-    if (event.assisted || event.cue === 'copy' || event.hinted) reason = 'Used help'
+    if (event.assisted || event.cue === 'copy' || event.hinted ||
+        (event.choice || event.mode === 'choice') && skill !== 'recognition') reason = 'Used help'
     else if (event.selfChecked || event.selfRated || ['sayEn','sayJa'].includes(event.mode)) reason = 'Self-check or transcript'
-    else if (event.skipped || event.answer === '') reason = 'Skipped'
+    else if (event.skipped || typeof event.answer === 'string' && !event.answer.trim()) reason = 'Skipped'
     else if (event.verified === false || event.unverified || typeof event.ok !== 'boolean' ||
       (event.verdict && event.verdict !== (event.ok ? 'correct' : 'incorrect')) ||
       (direct && event.verified !== true)) reason = 'Unverified'

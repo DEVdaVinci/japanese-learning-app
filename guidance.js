@@ -57,7 +57,7 @@
           e.assisted || e.selfChecked || e.selfRated || e.hinted || e.skipped ||
           e.readInstead || e.unverified || e.skill === 'speaking') continue
       if ((e.choice || q.choices) && !['grammar','practice'].includes(q.skill)) continue
-      if (e.skill === 'listening' && (!e.source || ['text','transcript'].includes(e.source) || !(e.plays > 0))) continue
+      if (e.skill === 'listening' && (!e.source || ['text','transcript','error'].includes(e.source) || !(e.plays > 0))) continue
       if ((seen.get(e.key)?.at ?? 0) <= (e.at ?? 0)) seen.set(e.key,e)
     }
     return seen
@@ -186,10 +186,12 @@
     function record(e, direct) {
       if (!keys.has(e.key) || (direct ? e.skill : wordSkill(e)) !== skill ||
           e.assisted || e.hinted || e.selfChecked || e.selfRated || e.skipped || e.readInstead ||
-          e.cue === 'copy' || e.answer === '' || e.unverified || e.verified === false ||
+          e.choice || e.mode === 'choice' || e.cue === 'copy' ||
+          typeof e.answer === 'string' && !e.answer.trim() || e.unverified || e.verified === false ||
           (direct && e.verified !== true) || typeof e.ok !== 'boolean' ||
           (e.verdict && e.verdict !== (e.ok ? 'correct' : 'incorrect'))) return
-      if (skill === 'listening' && !(direct ? e.played === true : e.plays?.some(p => p.lang === 'ja'))) return
+      if (skill === 'listening' && !(direct ? e.played === true :
+          e.plays?.some(p => p.lang === 'ja' && (!p.word || p.word === e.key)))) return
       if ((latest.get(e.key)?.at ?? 0) <= (e.at ?? 0)) latest.set(e.key,e)
     }
     for (const e of log) record(e,false)

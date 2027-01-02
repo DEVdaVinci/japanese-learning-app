@@ -78,6 +78,11 @@
 .path img{max-width:100%}
 .path :focus-visible,.study-start button:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
 
+/* File inputs have an intrinsic width that can otherwise expand the lab grid. */
+.ear .panel{grid-template-columns:minmax(0,1fr)}
+.ear .panel>*{min-width:0}
+.ear input[type=file]{max-width:100%;min-width:0}
+
 @media(max-width:720px){
   .study-start .actions{justify-content:flex-start}
   /* Wrap whole buttons into fewer columns as the text gets larger. */

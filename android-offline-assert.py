@@ -59,8 +59,18 @@ def inspect_photo():
                   '!"content".equals(uri.getScheme())', "getClipData() != null"):
         require(token in grants, "Review incoming document grant: " + token)
     result = host[host.index("!= PICK_IMAGE"):host.index("private void photoResult(")]
-    require("grantedDocument(data)" in result and "photoReader == active" in result,
-            "Review URI validation and result ownership")
+    require("validatePhoto(data, active);" in result and "photoReader == active" in result
+            and "active.read(" not in result, "Review picker dispatch and cancellation")
+    validation = host[host.index("private void validatePhoto("):host.index("protected void onActivityResult(")]
+    steps = ["new Thread(", "grantedDocument(data)", "getContentResolver().getType(uri)",
+             'mime.matches("(?i)image/', "runOnUiThread(", "destroyed || active != photoReader",
+             "LESSON_URL.equals(browser.getUrl())", "selected == null", "active.read(this, selected",
+             "photoReader == active", "photoResult(text, error)", ".start();"]
+    offset = 0
+    for step in steps:
+        position = validation.find(step, offset)
+        require(position >= 0, "Review URI validation and result ownership at " + step)
+        offset = position + len(step)
     destroy = host[host.index("protected void onDestroy()"):]
     for token in ("photoReader.cancel()", "photoReader = null", 'removeJavascriptInterface("StudyPhoto")'):
         require(token in destroy, "Review activity cleanup: " + token)

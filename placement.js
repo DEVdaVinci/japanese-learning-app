@@ -15,7 +15,9 @@
     practice:['practice','grammar'], words:['reading','listening']
   }
   const choices = skill => ['grammar','practice'].includes(skill)
-  const original = key => key?.replace(/\/alternate$/,'')
+  // The course uses /reading for the transcript and /recognition for kana
+  // choices. These expose the base prompt without proving the intended skill.
+  const original = key => key?.replace(/\/(?:alternate|reading|recognition)$/,'')
 
   function eligible(q,settings) {
     if (!q.key || !q.unit || !q.skill || q.skill === 'speaking' || q.free || q.assisted ||
@@ -32,8 +34,8 @@
         e.assisted || e.hinted || e.selfChecked || e.selfRated || e.readInstead ||
         e.skipped || e.unverified || e.choice && !choices(q.skill)) return false
     if (e.skill !== 'listening') return true
-    return e.plays > 0 && e.source && !['text','transcript'].includes(e.source) &&
-      (settings.listen !== 'recorded' || e.source === 'recording')
+    return e.plays > 0 && e.source && !['text','transcript','error'].includes(e.source) &&
+      (settings.listen !== 'recorded' && settings.source !== 'clips' || e.source === 'recording')
   }
 
   // Preserve the order of the course bank within each skill. Prefer an
@@ -55,7 +57,9 @@
   function recent(course,questions) {
     const bank = new Map(questions.map(q => [q.key,q]))
     const history = new Map()
-    for (const e of (course.events || []).slice().reverse()) {
+    // A transfer can append an older attempt after a newer local one.
+    const newest = (course.events || []).slice().reverse().sort((a,b) => b.at-a.at)
+    for (const e of newest) {
       if (!independent(e,bank.get(e.key),course.settings || {})) continue
       if (!history.has(e.skill)) history.set(e.skill,[])
       const rows = history.get(e.skill)
@@ -162,7 +166,7 @@
     const first = new Map()
     for (const e of course.events || []) {
       const key = original(e.key)
-      if (!first.has(key)) first.set(key,e)
+      if (!first.has(key) || e.at < first.get(key).at) first.set(key,e)
     }
     const groups = new Map()
     const seen = new Set()

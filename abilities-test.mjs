@@ -46,6 +46,18 @@ test('text fallback only demonstrates reading and playing a clip alone proves no
   assert.equal(report.scores.production.total,0)
 })
 
+test('a neighbouring word, a choice or ambiguous playback cannot supply unaided credit', () => {
+  const sound = prior('initial',{mode:'en',cue:'audio',plays:[{lang:'ja',word:wordKey(water)}]})
+  const verified = {...sound,plays:[{lang:'ja',word:key}]}
+  const report = summarize([sound,verified,prior('spelling',{choice:true}),prior('meaning',{answer:'  '})],
+    [{...check('listening',2),played:'false'},{...check('production',3),mode:'choice'}],config)
+  assert.equal(report.scores.listening.total,1)
+  assert.equal(report.scores.listening.right,1)
+  assert.equal(report.scores.production.total,0)
+  assert.equal(report.scores.reading.total,0)
+  assert.equal(report.history.filter(e => e.ok===null).length,5)
+})
+
 test('unverified, assisted, self-checked and skipped attempts have no effect on streaks', () => {
   const practice = [{assisted:true},{selfChecked:true},{verified:false},{verdict:'unverified'},
     {answer:''},{ok:undefined},{mode:'sayEn'}].map(props => prior('meaning',props))

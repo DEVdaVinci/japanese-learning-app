@@ -20,7 +20,7 @@ assert.notEqual(original, update)
 const types = {html:'text/html; charset=utf-8', js:'text/javascript', css:'text/css',
   mp3:'audio/mpeg', png:'image/png', webmanifest:'application/manifest+json'}
 
-async function legacyUpgrade(browser, origin, publish) {
+async function patchUpgrade(browser, origin, previous, publish) {
   // Model the previous page's unversioned draft and missing pending-update
   // controls. A fresh context keeps this fixture out of the main install test.
   const page = await browser.newPage({viewport:{width:390,height:844}})
@@ -36,7 +36,7 @@ async function legacyUpgrade(browser, origin, publish) {
   await page.locator('#courseAnswer').fill(draft)
   await act('tools')
   await page.evaluate(() => save())
-  assert.equal(await page.evaluate(() => data.course.session.courseVersion), undefined)
+  assert.equal(await page.evaluate(() => data.course.session.courseVersion), previous === '0.5.1' ? undefined : previous)
   publish()
   await page.evaluate(async () => {
     const reg = await navigator.serviceWorker.ready
@@ -56,8 +56,8 @@ async function legacyUpgrade(browser, origin, publish) {
   await page.goto(origin)
   await open()
   assert.equal(await page.locator('#courseAnswer').inputValue(), draft)
-  assert.equal(await page.evaluate(() => window.fixtureScoring), '0.5.1')
-  assert.equal(await page.evaluate(() => window.Packs.version), '0.5.1')
+  assert.equal(await page.evaluate(() => window.fixtureScoring), previous)
+  assert.equal(await page.evaluate(() => window.Packs.version), previous)
   await act('tools')
   await act('packs')
   await page.locator('#pack-activity').waitFor()
@@ -68,8 +68,9 @@ async function legacyUpgrade(browser, origin, publish) {
   await act('packs')
   await Promise.all([page.waitForEvent('load'), page.locator('#pack-restart').click()])
   await open()
-  assert.equal(await page.evaluate(() => window.Packs.version), '0.5.2')
-  assert.equal(await page.evaluate(() => window.fixtureScoring), '0.5.2')
+  assert.equal(await page.evaluate(() => window.Packs.version), current)
+  assert.equal(await page.evaluate(() => window.fixtureScoring), current)
+  assert.deepEqual(await page.evaluate(() => ['0.5.2','0.5.3','41.0.0'].map(v => window.Packs.accepts(v))), [true,true,false])
   await page.context().close()
 }
 
@@ -79,13 +80,17 @@ async function run() {
     const name = req.url.slice(1) || 'index.html'
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Content-Type', types[name.split('.').pop()] || 'application/octet-stream')
-    if (release === 'legacy') {
-      if (name === 'index.html') return res.end(original.replace('· ' + current, '· 0.5.1')
-        .replace(/<meta name="course-version"[^>]+>/, ''))
-      if (name === 'sw.js') return res.end(file(name).toString().replace(/const revision = '[^']+'/, "const revision = '4'"))
-      if (name === 'install.js') return res.end('navigator.serviceWorker.register("./sw.js");window.Packs={open(){throw Error("Legacy dialog")}}')
-      if (name === 'grading.js') return res.end(file(name) + '\nwindow.fixtureScoring="0.5.1"')
-      if (name.startsWith('audio/')) return res.end('synthetic recording 0.5.1')
+    if (['0.5.1','0.5.2'].includes(release)) {
+      const legacy = release === '0.5.1'
+      if (name === 'index.html') {
+        const old = original.replace('· ' + current, '· ' + release)
+          .replace('name="course-version" content="' + current + '"', 'name="course-version" content="' + release + '"')
+        return res.end(legacy ? old.replace(/<meta name="course-version"[^>]+>/, '') : old)
+      }
+      if (name === 'sw.js') return res.end(file(name).toString().replace(/const revision = '[^']+'/, "const revision = '" + (legacy ? '4' : release) + "'"))
+      if (legacy && name === 'install.js') return res.end('navigator.serviceWorker.register("./sw.js");window.Packs={open(){throw Error("Legacy dialog")}}')
+      if (name === 'grading.js') return res.end(file(name) + '\nwindow.fixtureScoring="' + release + '"')
+      if (name.startsWith('audio/')) return res.end('synthetic recording ' + release)
     }
     if (name === 'index.html') {
       if (release === 'broken') return res.end(update.replace('</html>', '<script src="missing-piece.js"></script></html>'))
@@ -114,8 +119,10 @@ async function run() {
       server.listen(0,'127.0.0.1',resolve)
     })
     const origin = 'http://127.0.0.1:' + server.address().port
-    release = 'legacy'
-    await legacyUpgrade(browser, origin, () => { release = 'original' })
+    for (const previous of ['0.5.1','0.5.2']) {
+      release = previous
+      await patchUpgrade(browser, origin, previous, () => { release = 'original' })
+    }
     const page = await browser.newPage({viewport:{width:390,height:844}})
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
@@ -228,6 +235,22 @@ async function run() {
     await act('tools')
     await act('packs')
     await status('Version ' + version + ' is saved.')
+    // Browser storage loses one staged dependency. Active study must remain
+    // available and a retry must rebuild just the staged candidate.
+    await page.evaluate(async () => {
+      const response = await caches.match('./.pack-install-test')
+      const {pending} = await response.json()
+      if (!await (await caches.open(pending.name)).delete('./study.js')) throw Error('Missing staged fixture')
+    })
+    await pack('check').click()
+    await status('is missing study.js')
+    assert(await pack('restart').isHidden())
+    assert.equal(await pack('save').innerText(), 'Repair update')
+    await checkRelease(current)
+    await page.context().setOffline(false)
+    await pack('save').click()
+    await status('Version ' + version + ' is saved.')
+    await page.context().setOffline(true)
     await Promise.all([page.waitForEvent('load'), pack('restart').click()])
     await open()
     await checkRelease(version)

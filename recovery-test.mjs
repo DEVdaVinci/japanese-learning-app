@@ -34,6 +34,20 @@ const practice = [
 const file = await backup(local, practice)
 const json = value => JSON.parse(JSON.stringify(value))
 
+test('startup distinguishes a new database from missing or malformed study history', () => {
+  const {checkStartup} = window.Recovery
+  const legacy = {...local}
+  for (const field of ['prefs','plans','previews','run','course']) delete legacy[field]
+  const original = json(legacy)
+  checkStartup(undefined, [])
+  checkStartup(legacy, practice)
+  assert.deepEqual(legacy, original)
+  assert.throws(() => checkStartup(undefined, practice), /incomplete/)
+  assert.throws(() => checkStartup(false, []), /incomplete/)
+  assert.throws(() => checkStartup(local, [{...practice[0],key:'unrelated'}]), /incomplete/)
+  assert.throws(() => checkStartup({...local, sessions:[{...session, summary:[{title:'<bad>'}]}]}, []), /incomplete/)
+})
+
 function pausedFeedback() {
   const course = structuredClone(local.course)
   const question = {key: 'hira/0/1', unit: 'hira/0', skill: 'kana reading', prompt: 'Read い', answers: ['i']}

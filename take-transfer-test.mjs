@@ -72,6 +72,55 @@ try {
   await page.locator('[data-action=import-cancel]').click()
   assert.equal(await page.locator('.import-preview').isHidden(),true)
   await page.locator('[data-action=close]').click()
+  const tied = await page.evaluate(async archive => {
+    const t = Voice._test
+    const req = indexedDB.open('jla-voice',2)
+    const db = await new Promise((resolve,reject) => {
+      req.onsuccess = () => resolve(req.result)
+      req.onerror = () => reject(req.error)
+    })
+    try {
+      // The library exports newest first. Two takes can share the same time
+      // when the browser rounds timestamps or the clock stops advancing.
+      const group = JSON.parse(archive)
+      const [later, earlier] = group.takes.filter(r => r.prompt==='synthetic').sort((a,b)=>b.id-a.id)
+      later.prompt = earlier.prompt = 'same tick'
+      earlier.created = later.created
+      group.takes = [later, earlier]
+      const text = JSON.stringify(group)
+      const added = await t.restoreArchive(db,await t.previewArchive(db,text))
+      const read = db.transaction('catalog').objectStore('catalog').getAll()
+      const rows = await new Promise((resolve,reject) => {
+        read.onsuccess = () => resolve(read.result.filter(row => row.prompt==='same tick'))
+        read.onerror = () => reject(read.error)
+      })
+      const marker = rows.find(row=>row.milestone)
+      const prior = t.comparison(rows,marker,'linked')
+      const exported = await t.makeArchive(db,rows.map(row=>row.id))
+      const again = await t.restoreArchive(db,await t.previewArchive(db,exported))
+      // An unlinked copy of this milestone already exists, but its incoming
+      // source is new. The preview must not silently drop the attachment.
+      later.prompt = earlier.prompt = 'changed comparison'
+      const standalone = JSON.stringify({...group,takes:[{...later,reference:null}]})
+      await t.restoreArchive(db,await t.previewArchive(db,standalone))
+      let conflict = false
+      try { await t.previewArchive(db,JSON.stringify(group)) }
+      catch (error) { conflict = /different saved comparison/.test(error.message) }
+
+      // Lowering the cap preserves prior recordings. A duplicate-only archive
+      // needs no space, so skip it even if the existing library exceeds the cap.
+      const tx = db.transaction(['takes','catalog','settings'],'readwrite')
+      const full = {id:500,created:Date.now(),milestone:true,prompt:'capacity',
+        skill:'speaking',rating:null,blob:new Blob([new Uint8Array(t.MB)],{type:'audio/wav'})}
+      tx.objectStore('takes').add(full)
+      tx.objectStore('catalog').add(t.metadata(full))
+      tx.objectStore('settings').put({days:30,maxMB:1,rule:'all'},'preferences')
+      await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)})
+      const overLimit = await t.restoreArchive(db,await t.previewArchive(db,exported))
+      return {added, linked:prior?.id===marker.reference, again, conflict, overLimit}
+    } finally {db.close()}
+  },exported)
+  assert.deepEqual(tied,{added:2,linked:true,again:0,conflict:true,overLimit:0})
   await context.close()
   console.log('Synthetic selective archive, preview, denial, atomic rollback, linked source and repeat import passed.')
 } finally {await browser.close()}

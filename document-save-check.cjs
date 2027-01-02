@@ -4,7 +4,6 @@ const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
 const {spawnSync} = require('node:child_process')
-const {chromium} = require(process.env.PLAYWRIGHT_CORE || 'playwright-core')
 const origin = 'https://kotoba.invalid'
 const host = fs.readFileSync(path.join(__dirname, 'android/MainActivity.java'), 'utf8').replaceAll('\r','')
 
@@ -37,7 +36,12 @@ class MainActivity {
     static final String LESSON_URL = "https://kotoba.invalid/";
     static final int CREATE_DOCUMENT = 46, RESULT_OK = -1;
     boolean destroyed, resumed = true, recordPermissionPending, permissionPending;
-    Object photoReader, recording, recognizer;
+    Object recording, recognizer;
+    PhotoReader photoReader;
+    interface PhotoCallback { void result(String text, String error); }
+    interface PhotoReader { void read(MainActivity owner, Uri uri, PhotoCallback callback); }
+    BlockingQueue<String> reports=new LinkedBlockingQueue<>();
+    void photoResult(String text, String error) { reports.add(text.isEmpty() ? "rejected" : text); }
     ValueCallback<Uri[]> documentCallback;
     String[] requestedTypes;
     static final int PICK_DOCUMENT=45;
@@ -57,7 +61,9 @@ class MainActivity {
     }
     boolean isFinishing() { return false; }
     boolean hasWindowFocus() { return true; }
-    void runOnUiThread(Runnable work) { work.run(); }
+    BlockingQueue<Runnable> ui=new LinkedBlockingQueue<>();
+    boolean deferUi;
+    void runOnUiThread(Runnable work) { if (deferUi) ui.add(work); else work.run(); }
     @interface JavascriptInterface {}
     static class android { static class os { static class Process {
         static int myPid() { return 1; }
@@ -105,7 +111,12 @@ class MainActivity {
     int checkUriPermission(Uri uri, int pid, int uid, int mode) { assert mode==1 || mode==2; return grant; }
     int reads, promptsToOpen;
     String providerType="audio/mpeg";
-    String getType(Uri uri) { reads++; return providerType; }
+    boolean providerUnavailable;
+    String getType(Uri uri) {
+        reads++;
+        if (providerUnavailable) throw new SecurityException("provider unavailable");
+        return providerType;
+    }
     void startActivityForResult(Intent picker, int code) {
         if (code==PICK_DOCUMENT) {
             assert picker.local && picker.flags==Intent.FLAG_GRANT_READ_URI_PERMISSION;
@@ -203,8 +214,45 @@ class MainActivity {
         grant=0;
         exports.shutdown();
     }
+    void verifyPhotos() throws Exception {
+        Intent result=new Intent("open");
+        result.flags=Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        PhotoReader reader=(activity,uri,callback)->{
+            assert uri==result.uri;
+            reports.add("decoded");
+        };
+        photoReader=reader;
+        deferUi=true;
+        for (String type : Arrays.asList(null, "image/*", "audio/mpeg", "application/json",
+                "text/html", "image/jpeg", "image/png", "image/heic")) {
+            providerType=type;
+            validatePhoto(result,reader);
+            ui.poll(3,TimeUnit.SECONDS).run();
+            assert reports.remove().equals(type!=null && List.of("image/jpeg","image/png","image/heic").contains(type)
+                ? "decoded" : "rejected") : type;
+        }
+        providerUnavailable=true;
+        validatePhoto(result,reader);
+        ui.poll(3,TimeUnit.SECONDS).run();
+        assert reports.remove().equals("rejected");
+        providerUnavailable=false;
+        result.flags=0;
+        int previous=reads;
+        validatePhoto(result,reader);
+        ui.poll(3,TimeUnit.SECONDS).run();
+        assert reports.remove().equals("rejected") && reads==previous;
+        // Cancel after provider resolution, before recognition begins.
+        result.flags=Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        validatePhoto(result,reader);
+        Runnable delivery=ui.poll(3,TimeUnit.SECONDS);
+        photoReader=null;
+        delivery.run();
+        assert reports.isEmpty();
+        deferUi=false;
+    }
     void verify() throws Exception {
         verifyPicker();
+        verifyPhotos();
         StudyDocuments bridge=new StudyDocuments();
         String id="1234567890abcdef1234567890abcdef", json="application/json", name="study-summary.json";
         try {
@@ -295,6 +343,7 @@ class MainActivity {
 }
 
 async function browserTest() {
+  const {chromium} = require(process.env.PLAYWRIGHT_CORE || 'playwright-core')
   const browser = await chromium.launch({executablePath:process.env.CHROME})
   try {
     const page = await browser.newPage({serviceWorkers:'block'})
@@ -362,5 +411,6 @@ async function browserTest() {
 }
 
 nativeTest()
-browserTest().then(()=>console.log('PASS Android local MP3 selection, cancellation and bounded local Blob export'))
+console.log('PASS Android picker, photo validation and local document export (JVM doubles)')
+if (!process.argv.includes('--jvm-only')) browserTest().then(()=>console.log('PASS bounded local Blob export'))
   .catch(error=>{console.error(error);process.exitCode=1})

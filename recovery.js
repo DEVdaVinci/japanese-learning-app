@@ -181,6 +181,24 @@
       (local.course == null || course(local.course)) && (local.run === null || run(local.run)) && array(practice, event))
   }
 
+  // Check persisted data before lesson installation, playback repair or the
+  // first automatic save. Older local profiles can omit later preferences,
+  // schedules and optional course fields. Boot still supplies their defaults.
+  function checkStartup(local, practice) {
+    const message = 'Saved study history is incomplete. Open profile recovery.'
+    check(array(practice, e => object(e) && word(e.word) && key(e.word) === e.key && time(e.at)), message)
+    if (local === undefined) return check(practice.length === 0, message)
+    check(object(local) && integer(local.revision) &&
+      array(local.lists, l => object(l) && text(l.name) && words(l.words), 1) &&
+      index(local.lists)(local.selected) && integer(local.count, 1, local.lists[local.selected].words.length) &&
+      array(local.sessions, s => object(s) && array(s.summary, row => object(row) && safeLabel(row.title)) &&
+        (s.breaks == null || array(s.breaks,b => object(b) && safeLabel(b.reason)))) &&
+      (local.plans == null || object(local.plans) && Object.entries(local.plans).every(([d,w]) => date(d) && words(w))) &&
+      (local.previews == null || array(local.previews, p => audio(p) && text(p.key))) &&
+      (local.course == null || (object(local.course) && array(local.course.events, courseEvent) &&
+        courseSession(local.course.session) && courseSession(local.course.assessment))), message)
+  }
+
   function bytes(value) {
     check(string(value) && value.length <= limit, tooLarge)
     const result = new TextEncoder().encode(value)
@@ -315,9 +333,10 @@
     return access(db, 'readwrite', (current, state, practice) => {
       check(encode(current.local) === encode(before.local) &&
         encode(current.practice) === encode(before.practice), stale)
-      check(encode(current.pending) === encode(before.pending) &&
-        current.previous === before.previous && current.saved === before.saved &&
-        current.damaged === before.damaged,
+      // IDB clones objects on each read. An intact preview and a malformed
+      // history record both need a value comparison under the write lock.
+      check(['pending','previous','saved','last','damaged'].every(key =>
+        current[key] === before[key] || encode(current[key]) === encode(before[key])),
         'Another tab changed a backup or preview. Close and reopen recovery.')
       edit(state, practice)
     })
@@ -626,5 +645,5 @@
     return perform(load)
   }
 
-  window.Recovery = Object.freeze({open, openStartup: db => open(db, null, null, true)})
+  window.Recovery = Object.freeze({open, checkStartup, openStartup: db => open(db, null, null, true)})
 })()

@@ -166,6 +166,14 @@ test('listening requires playback and respects the recording preference', () => 
     const view = result(data,{kind:'Placement',results:[event(q,{source,plays})]},units)
     assert.equal(view.includes('1 of 1 fresh checks correct'),expected)
   }
+  data.course.settings = {source:'clips'}
+  for (const source of ['device speech','packaged speech','error','recording']) {
+    const view = result(data,{kind:'Placement',results:[event(q,{source,plays:1})]},units)
+    assert.equal(view.includes('1 of 1 fresh checks correct'),source === 'recording')
+  }
+  data.course.settings = {}
+  const failed = result(data,{kind:'Placement',results:[event(q,{source:'error',plays:1})]},units)
+  assert.match(failed,/No independent score/)
 })
 
 test('advice survives JSON save, separates skills and never changes completion or evidence', () => {
@@ -193,4 +201,31 @@ test('prior help or a previous alternate attempt prevents a repeated prompt coun
     assert.match(view,/2 of 2 correct · 1 of 1 fresh/)
     assert.doesNotMatch(view,/Try test out/)
   }
+})
+
+test('transcript and recognition keys count as prior contact even when transferred out of order', () => {
+  for (const [skill,fallback] of [['kana spelling','recognition'],['listening','reading']]) {
+    const pool = bank(skill)
+    const exposed = pool[0]
+    const prior = event(exposed,{key:exposed.key+'/'+fallback,skill:fallback,at:2,
+      assisted:true,verified:false,verdict:'unverified'})
+    const data = profile({events:[prior],level:'new'})
+    assert.notEqual(queue(data,pool,'short')[0].key,exposed.key)
+    const results = pool.slice(0,2).map(q => event(q,{at:10,plays:1,source:'recording'}))
+    data.course.events = [...results,prior]
+    const saved = JSON.parse(JSON.stringify({kind:'Placement',results}))
+    const advice = result(data,saved,units)
+    assert.match(advice,/2 of 2 correct · 1 of 1 fresh/)
+    assert.doesNotMatch(advice,/Try test out/)
+    const fallbackOnly = result(data,{kind:'Placement',results:[prior]},units)
+    assert.ok(fallbackOnly.toLowerCase().includes('<h3>'+skill+'</h3>'))
+    assert.match(fallbackOnly,/No independent score/)
+  }
+})
+
+test('the newest independent result determines difficulty after an older import', () => {
+  const data = profile({events:[event(reading[1],{at:10,verdict:'incorrect'}),event(reading[1],{at:2})]})
+  const before = structuredClone(data)
+  assert.equal(queue(data,reading,'short')[0].unit,reading[0].unit)
+  assert.deepEqual(data,before)
 })

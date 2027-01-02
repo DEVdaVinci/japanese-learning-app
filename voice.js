@@ -259,7 +259,10 @@
       if (duplicate[i] === null) return
       const existingRow=existing.find(x=>x.id===duplicate[i])
       const reference = r.reference == null ? null : duplicate[takes.findIndex(x=>x.id===r.reference)]
-      if ((existingRow.reference ?? null) !== reference || (existingRow.event || '') !== r.event || JSON.stringify(existingRow.reasons || []) !== JSON.stringify(r.reasons)) throw Error('A duplicate recording has different saved comparison or milestone details.')
+      // A source waiting for a new local ID cannot already be linked here.
+      if ((r.reference != null && reference === null) || (existingRow.reference ?? null) !== reference ||
+          (existingRow.event || '') !== r.event || JSON.stringify(existingRow.reasons || []) !== JSON.stringify(r.reasons))
+        throw Error('A duplicate recording has different saved comparison or milestone details.')
     })
     return {takes, existing, duplicate}
   }
@@ -277,6 +280,7 @@
         const snapshot = list => JSON.stringify(list.map(r => [r.id,r.prompt,r.skill,r.created,r.rating ?? null,!!r.milestone,r.reference ?? null,r.event || '',r.reasons || [],r.bytes ?? r.blob?.size]))
         if (snapshot(rows) !== snapshot(preview.existing)) { failure='Recordings changed. Preview again.'; tx.abort(); return }
         const settings = settingsFor(prefs.result), fresh = preview.takes.filter((_,i) => preview.duplicate[i] === null)
+        if (!fresh.length) return
         if (size(rows) + size(fresh) > settings.maxMB * MB) { failure='Storage limit reached. No recordings were imported.'; tx.abort(); return }
         const staged = [...rows]
         for (const row of fresh) {
@@ -286,12 +290,17 @@
         }
         const mapping = new Map(), requests = []
         preview.takes.forEach((row,i) => {
-          if (preview.duplicate[i] !== null) { mapping.set(row.id, preview.duplicate[i]); return }
+          if (preview.duplicate[i] !== null) mapping.set(row.id, preview.duplicate[i])
+        })
+        // New IDs break ties for recordings created at the same millisecond.
+        // Preserve their source order even when exported newest first.
+        fresh.sort((a,b) => a.id - b.id)
+        for (const row of fresh) {
           const {id, reference, ...take} = row
           const req = takes.add({...take, reference:null})
           requests.push({req,row,take})
           req.onsuccess = () => { mapping.set(id, req.result); added++ }
-        })
+        }
         // This request runs after all add requests, within the same transaction.
         const barrier = takes.count()
         barrier.onsuccess = () => requests.forEach(({req,row,take}) => {

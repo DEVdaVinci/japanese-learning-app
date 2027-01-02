@@ -315,6 +315,39 @@ public final class MainActivity extends Activity {
         return null;
     }
 
+    // Picker filters are hints. Validate the grant and the returned provider
+    // type before sending a document to the image decoder. Provider lookups
+    // run off the UI thread so the recognition dialog remains cancellable.
+    private void validatePhoto(Intent data, PhotoReader active) {
+        new Thread(() -> {
+            Uri photo = null;
+            try {
+                Uri uri = grantedDocument(data);
+                String mime = uri == null ? null : getContentResolver().getType(uri);
+                if (mime != null && mime.matches("(?i)image/[a-z0-9][a-z0-9.+_-]*")) photo = uri;
+            } catch (RuntimeException unavailable) {
+                // The selected document may already be unavailable.
+            }
+            Uri selected = photo;
+            runOnUiThread(() -> {
+                if (destroyed || active != photoReader) return;
+                if (isFinishing() || !LESSON_URL.equals(browser.getUrl())) {
+                    photoResult("", "");
+                } else if (selected == null) {
+                    photoResult("", "Choose a local image file and try again.");
+                } else {
+                    try {
+                        active.read(this, selected, (text, error) -> runOnUiThread(() -> {
+                            if (photoReader == active) photoResult(text, error);
+                        }));
+                    } catch (RuntimeException | LinkageError unavailable) {
+                        photoResult("", "Photo recognition unavailable. Try typing the text.");
+                    }
+                }
+            });
+        }, "Study photo validation").start();
+    }
+
     @Override protected void onActivityResult(int code, int status, Intent data) {
         super.onActivityResult(code, status, data);
         if (code == CREATE_DOCUMENT) {
@@ -350,16 +383,8 @@ public final class MainActivity extends Activity {
             photoResult("", "");
             return;
         }
-        Uri uri = null;
-        try {
-            if (status == RESULT_OK) uri = grantedDocument(data);
-        } catch (RuntimeException unavailable) {
-            // The chosen provider may no longer be available.
-        }
         if (status != RESULT_OK) {
             photoResult("", "Photo selection canceled.");
-        } else if (uri == null) {
-            photoResult("", "Choose a local photo again.");
         } else {
             PhotoReader active = photoReader;
             photoProgress = new AlertDialog.Builder(this)
@@ -372,13 +397,7 @@ public final class MainActivity extends Activity {
                     if (photoReader == active) photoResult("", "Photo recognition canceled.");
                 })
                 .show();
-            try {
-                active.read(this, uri, (text, error) -> runOnUiThread(() -> {
-                    if (photoReader == active) photoResult(text, error);
-                }));
-            } catch (RuntimeException | LinkageError unavailable) {
-                photoResult("", "Photo recognition unavailable. Try typing the text.");
-            }
+            validatePhoto(data, active);
         }
     }
 

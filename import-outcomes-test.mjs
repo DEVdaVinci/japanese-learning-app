@@ -191,6 +191,31 @@ async function mobile() {
       get('copy-context').click()
       check(get('context').value === 'Unspecified', 'Copied with malformed consent')
       get('close').click()
+      // A fallback must keep the learner's draft and avoid inflating the manual baseline.
+      window.StudyPhoto = {pick() {}}
+      Imports.open(options)
+      method('photo')
+      get('pick').click()
+      time += 14000
+      method('manual')
+      get('add').click()
+      const manual = get('rows').querySelectorAll('input[type=text]')
+      ;['猫','cat','犬','dog'].forEach((v,i) => edit(manual[i],v))
+      window.photoResult('水,water','')
+      check(!get('text').value && get('source').hidden, 'Late photo interrupted manual entry')
+      edit(get('name'),'Fallback')
+      time += 8000
+      await get('save').onclick()
+      check(rows().at(-1).method === 'mixed' && rows().at(-1).seconds === 22, 'Photo time counted as manual')
+      Imports.open(options)
+      method('photo')
+      get('pick').click()
+      edit(get('text'),'猫,cat\n犬,dog')
+      window.photoResult('水,water','')
+      check(get('text').value === '猫,cat\n犬,dog', 'Late photo appended to replacement text')
+      get('preview').click()
+      get('close').click()
+      check(rows().at(-1).method === 'mixed', 'Interrupted recognition counted as a single method')
       data.importOutcomes.enabled = false
       window.confirm = () => true
       const last = ImportOutcomes.open({data,save})

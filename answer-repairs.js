@@ -33,8 +33,14 @@ window.AnswerRepairs = function AnswerRepairs(Course, Kana) {
   revise('greetings', 1, 'listening', 'sleep', {
     prompt:'What is the listener likely about to do? Give a short English answer.'
   })
+  // These prompts specify both the notation and the permitted readings.
+  revise('numbers', 1, 'writing', 'じゅうきゅう', {
+    prompt:'Write 19 as a single number in hiragana. Use きゅう for nine and omit spaces.',
+    complete:true
+  })
   revise('numbers', 3, 'reading', '09:30', {
-    prompt:'Write ごぜんくじはん as a clock time using H:MM or HH:MM.'
+    prompt:'Write ごぜんくじはん as a clock time using H:MM or HH:MM.',
+    complete:true
   })
   revise('lesson-1', 2, 'writing', 'か', {
     prompt:'Turn がくせいです into a polite yes-or-no question. Enter only the question particle.'

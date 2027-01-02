@@ -14,17 +14,21 @@
       document.querySelector('footer')?.textContent.match(/·\s*(\d+\.\d+\.\d+)/)?.[1]
   }
 
+  // Listening compatibility only. A scoring change still waits for a restart.
+  function accepts(required) {
+    const installed = courseVersion()
+    return !required || required === installed || (required === '0.5.2' && installed === '0.5.3')
+  }
+
   function requiredVersion() {
-    const version = courseVersion()
     return [data.course?.session, data.course?.assessment].find(activity =>
-      /^\d+\.\d+\.\d+$/.test(activity?.courseVersion) && activity.courseVersion !== version)?.courseVersion
+      /^\d+\.\d+\.\d+$/.test(activity?.courseVersion) && !accepts(activity.courseVersion))?.courseVersion
   }
 
   function activityInProgress() {
-    const version = courseVersion()
     const course = data.course
     const local = [course?.session, course?.assessment].some(activity =>
-      activity && (!activity.courseVersion || activity.courseVersion === version))
+      activity && accepts(activity.courseVersion))
     return !!(data.run || local || data.research?.trials?.some(trial =>
       !trial.stopped && trial.end > Date.now() && trial.items.some(item => !item.test)))
   }
@@ -283,9 +287,10 @@
     async function inspect(action) {
       if (working) return
       const restore = action === 'reinstall'
-      const save = action === 'save' || restore
+      const repair = action === 'repair'
+      const save = action === 'save' || restore || repair
       const restart = action === 'restart'
-      if (!restore && save && removingAudio()) {
+      if (action === 'save' && removingAudio()) {
         if (activityInProgress()) {
           get('status').textContent = 'This change could remove recordings needed by an unfinished activity. Finish it first to keep its audio available.'
           return
@@ -316,13 +321,13 @@
             if (box.checked) selection[id] = choices.get(id).paths
           }
         }
-        const result = await request(worker, action, restore ? {version:required} : {
+        const result = await request(worker, action, restore || repair ? {version:restore ? required : installed.pending} : {
           withAudio:full.checked, selection, automatic:custom.checked && get('auto').checked
         })
         installed = result
         restartNeeded = !!result.pending || !!reg.waiting
         const paused = activityInProgress()
-        get('restart').hidden = !restartNeeded || paused
+        get('restart').hidden = !restartNeeded || paused || !!result.pendingMissing
         get('later').hidden = !restartNeeded
         get('reinstall').hidden = !required || !!result.pending
         if (required) get('reinstall').textContent = 'Reinstall version ' + required
@@ -356,7 +361,9 @@
             result.withAudio ? 'Lessons and audio are ready offline.' :
             selected.length ? 'Lessons and selected audio are ready offline.' : 'Lessons are ready offline. Audio files need a connection.')
           : 'Missing ' + result.firstMissing + '. Save the pack again while online to repair it.'
-        if (action === 'updates' && complete && !restartNeeded) {
+        if (result.pendingMissing) {
+          get('status').textContent = 'Update ' + result.pending + ' is missing ' + result.pendingMissing + '. Reconnect and choose Repair update. Your current lessons are still saved.'
+        } else if (action === 'updates' && complete && !restartNeeded) {
           get('status').textContent = result.available === result.version
             ? 'The saved course is up to date.'
             : 'Version ' + result.available + ' is available. Save the pack to update.'
@@ -368,15 +375,16 @@
         if (!(await registration.catch(() => null))?.active) registration = register()
       } finally {
         controls.forEach(control => control.disabled = false)
-        get('save').disabled = !!installed?.pending
+        get('save').disabled = !!installed?.pending && !installed.pendingMissing
+        get('save').textContent = installed?.pendingMissing ? 'Repair update' : 'Save pack'
         dialog.querySelector('fieldset').disabled = !!installed?.pending
         working = false
       }
     }
-    get('save').onclick = () => inspect('save')
+    get('save').onclick = () => inspect(installed?.pendingMissing ? 'repair' : 'save')
     get('check').onclick = () => inspect('status')
     get('updates').onclick = () => inspect('updates')
     inspect('status')
   }
-  window.Packs = { open, upcoming, get version() { return courseVersion() } }
+  window.Packs = { open, upcoming, accepts, get version() { return courseVersion() } }
 })()

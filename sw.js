@@ -2,7 +2,7 @@
 // refreshed independently through the pack dialog.
 const root = self.registration.scope
 const prefix = 'japanese-course:' + root + ':'
-const revision = '0.5.2'
+const revision = '0.5.3'
 const catalog = prefix + 'catalog'
 const record = root + '.pack-' + revision
 const page = root + 'index.html'
@@ -234,10 +234,11 @@ async function health(staged) {
   const count = files => files.filter(url => urls.has(url)).length
   const required = pack.lessons.concat(selected(pack))
   const missing = required.find(url => !urls.has(url))
+  const pendingMissing = pack.pending && (await health(pack.pending)).firstMissing
   const synthetic = pack.recordings.filter(url => url.startsWith(root + 'audio/lesson/'))
   return {
     version: pack.version, withAudio: pack.withAudio,
-    pending: pack.pending?.version,
+    pending: pack.pending?.version, pendingMissing,
     selected: Object.keys(pack.selection || {}), automatic: !!pack.automatic, bytes: pack.bytes,
     firstMissing: missing?.slice(root.length),
     lessons: count(pack.lessons), total: pack.lessons.length,
@@ -250,7 +251,7 @@ let operations = Promise.resolve()
 self.addEventListener('message', event => {
   const {action, selection} = event.data || {}
   if (action === 'restart' && !event.ports?.[0]) return event.waitUntil(self.skipWaiting())
-  if (!event.ports[0] || !['status', 'save', 'updates', 'extend', 'restart', 'reinstall'].includes(action)) return
+  if (!event.ports[0] || !['status', 'save', 'updates', 'extend', 'restart', 'reinstall', 'repair'].includes(action)) return
   operations = operations.then(async () => {
     try {
       if (action === 'restart') {
@@ -258,6 +259,16 @@ self.addEventListener('message', event => {
         await self.skipWaiting()
       }
       if (action === 'save') await save(event.data)
+      if (action === 'repair') {
+        const active = await current()
+        const staged = active?.pending
+        if (!staged || staged.version !== event.data.version || !(await health(staged)).firstMissing) {
+          throw Error('Check the saved version before repairing the update.')
+        }
+        // Publish another complete candidate using the staged selection
+        // and hashes. A failed repair never moves the active pointer.
+        await save({...staged, required:staged.version}, active)
+      }
       if (action === 'reinstall') {
         if (!/^\d+\.\d+\.\d+$/.test(event.data.version)) throw Error('Invalid course version.')
         await save({withAudio:true, required:event.data.version})
@@ -287,18 +298,35 @@ async function serve(request) {
   const url = new URL(request.url)
   const key = url.pathname === new URL(root).pathname || url.pathname === new URL(page).pathname ? page : url.href
   const pack = await current()
-  const hit = pack && await caches.match(key, {cacheName: pack.name})
+  let hit = pack && await caches.match(key, {cacheName: pack.name})
   // 0.5.1 exposes Restart only while a worker is waiting. The browser can
   // activate it on last-tab close, leaving no way to accept the staged pack.
   // Only a script request for the downloads dialog gets this compatibility
   // handler. The lesson page, questions, grading and clips stay on 0.5.1.
   if (request.destination === 'script' && key === root + 'install.js' &&
-      pack?.version === '0.5.1' && pack.pending?.version === '0.5.2') {
+      pack?.version === '0.5.1' && ['0.5.2','0.5.3'].includes(pack.pending?.version)) {
     const staged = await caches.match(key, {cacheName:pack.pending.name})
     if (staged && pack.pending.hashes[key] === await fingerprint(await staged.clone().arrayBuffer())) return staged
   }
-  if (!hit && pack?.pending && (pack.lessons.includes(key) || pack.recordings.includes(key))) {
-    return new Response('Unavailable for the active course version.', {status:503})
+  if (!hit && pack && (pack.lessons.includes(key) || pack.recordings.includes(key))) {
+    // Never combine a cached page with a different release's grading script
+    // or audio. A missing required file can be repaired with identical bytes.
+    const unavailable = () => new Response('Unavailable for the active course version.', {status:503})
+    if (pack.pending || self.registration.waiting) return unavailable()
+    if (pack.hashes[key]) {
+      const response = await fetch(key, {cache:'no-store', redirect:'error'})
+      if (response.status !== 200 || await fingerprint(await response.clone().arrayBuffer()) !== pack.hashes[key]) return unavailable()
+      if (pack.lessons.includes(key) || selected(pack).includes(key)) {
+        await (await caches.open(pack.name)).put(key, response.clone()).catch(() => {})
+      }
+      hit = response
+    } else {
+      // A clip omitted by choice has no saved hash. Only stream from a
+      // host that still offers the exact installed course page.
+      const latest = {hashes:{}}
+      await download(page, latest, pack)
+      if (latest.version !== pack.version) return unavailable()
+    }
   }
   if (!hit) return fetch(request)
   const range = request.headers.get('range')

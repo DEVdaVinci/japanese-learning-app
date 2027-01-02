@@ -123,6 +123,22 @@ test('transcript reading, kana recognition and test-out results retain distinct 
     {...form,formId:'private'}, {...form,freshForm:true}]) assert.throws(() => validate({attempts:[row]}), /Invalid/)
 })
 
+test('selective handoff keeps listening grades but cannot attest to playback or export playback details', () => {
+  const heard = {...event,skill:'listening',source:'recording',plays:2,assisted:false,
+    playbackId:'private clip',prompt:'private prompt',reference:['private reference']}
+  const packet = select({course:{events:[heard]}},[],['attempts'])
+  assert.doesNotMatch(JSON.stringify(packet), /private|input|source|plays|prompt|reference|playbackId/)
+  const local = {course:{completed:[],events:[]}}
+  const review = compare({attempts:[]},[validate(packet)])
+  merge(local,[],review.receive)
+  const [stored] = local.course.events
+  assert.equal(stored.source,'handoff')
+  assert.equal(stored.plays,undefined)
+  assert.equal(stored.verified,true)
+  assert.equal(stored.skill,'listening')
+  assert.deepEqual(json(select(local,[],['attempts'])),json(packet))
+})
+
 test('independent branches converge, retained timestamps and duplicate contacts survive replay', () => {
   const older = {...contact, at:at-1}
   const other = select({course:{events:[],completed:['kata/0']}}, [older,older], all)
@@ -137,6 +153,21 @@ test('independent branches converge, retained timestamps and duplicate contacts 
   assert.deepEqual(local.course.settings, fixture.course.settings)
   const replay = compare(select(local, log, all), [other,send])
   assert.deepEqual(json(replay), {send:{}, receive:{completed:[],attempts:[],practice:[]}, conflicts:0})
+})
+
+test('section membership survives duplicate IDs and repeated files without duplicating contacts or losing legitimate repeats', () => {
+  const local = {course:{completed:[],events:[]}}
+  const repeated = validate({completed:['hira/0','hira/0'],practice:[rows.practice[0],rows.practice[0]]})
+  const single = validate({completed:['hira/0'],practice:repeated.practice})
+  const {receive,conflicts} = compare(select(local,[],all),[repeated,single,repeated])
+  assert.equal(conflicts,0)
+  const log = merge(local,[],receive)
+  assert.deepEqual(local.course.completed,['hira/0'])
+  assert.equal(log.length,2)
+  const again = compare(select(local,log,all),[single,repeated])
+  assert.equal(again.conflicts,0)
+  assert.deepEqual(json(again.send),{})
+  assert.deepEqual(json(again.receive),{completed:[],attempts:[],practice:[]})
 })
 
 test('conflicting variants are kept, never picked by clock or file order, additions still flow', () => {
@@ -195,6 +226,57 @@ test('choose each variant independently, preserve complete groups, replay, then 
   switchToSaved(select(local,restored,all).attempts)
   assert.deepEqual(json(local.course.events), [event])
   assert.deepEqual(local.research,fixture.research)
+})
+
+test('rolling back the same profile and deciding a new conflict keeps every earlier alternative', () => {
+  const local = structuredClone(fixture)
+  const source = {local,history:new Map()}
+  const group = () => select(local,[],['attempts'])
+  function decide(ms, adopt) {
+    const packet = validate({attempts:[{...rows.attempts[0], ms}]})
+    const {choices,receive} = compare(group(),[packet,packet],source)
+    assert.equal(choices.length,1)
+    const choice = adopt ? choices[0].variants[0] : null
+    window.Handoff.resolve(local,[],source.history,[{...choices[0],choice}],receive)
+    return packet
+  }
+  const second = decide(20,false)
+  const backup = structuredClone(local.course.events)
+  const third = decide(30,true)
+  const fourth = decide(40,false)
+  local.course.events = backup
+  const fifth = decide(50,true)
+  const [id,archive] = [...source.history][0]
+  assert.deepEqual(json(archive.others.map(g => g[0].ms ?? 0)).sort((a,b) => a-b),[0,20,30,40])
+  assert.equal(compare(group(),[rows,second,third,fourth,fifth],source).conflicts,0)
+  for (const ms of [20,30,40,0]) {
+    const variants = source.history.get(id).others
+    const choice = variants.find(g => (g[0].ms ?? 0) === ms)
+    window.Handoff.resolve(local,[],source.history,
+      [{id,k:'attempts',current:group().attempts,variants,choice,saved:true}],{completed:[],attempts:[],practice:[]})
+    assert.equal(group().attempts[0].ms,ms)
+    assert.equal(source.history.get(id).others.length,4)
+    assert.doesNotMatch(JSON.stringify(group()),/local only|consent|settings/)
+  }
+  assert.deepEqual(json(local.course.events),[event])
+})
+
+test('restoring a repeated contact group preserves the interleaved log and private details after reload', () => {
+  const local = structuredClone(fixture)
+  const source = {local,history:new Map()}
+  const log = [contact,{...contact,word:['いぬ','dog'],answer:'another word'},{...contact,answer:'repeat'}]
+  const peer = validate({practice:[{...rows.practice[0],ok:false}]})
+  const {choices,receive} = compare(select(local,log,all),[peer],source)
+  const group = choices[0]
+  const next = window.Handoff.resolve(local,log,source.history,[{...group,choice:group.variants[0]}],receive)
+  assert.equal(next.length,2)
+  const archive = structuredClone(source.history)
+  const saved = archive.get(group.id).others[0]
+  const current = select(local,next,all).practice.slice(0,1)
+  const restored = window.Handoff.resolve(local,next,archive,[{...group,current,variants:[saved],choice:saved,saved:true}],receive)
+  assert.deepEqual(json(restored),log)
+  assert.equal(compare(select(local,restored,all),[peer,peer],{local,history:archive}).conflicts,0)
+  assert.doesNotMatch(JSON.stringify(select(local,restored,all)),/another word|repeat|local only/)
 })
 
 test('third device can select an entire branch, trial word additions and replacements are skipped', () => {
@@ -534,6 +616,77 @@ test('offline Chrome: manual Android fallback, transaction races, real directory
     assert.deepEqual(await stored(),decided)
     assert(await page.evaluate(() => data.course.completed.includes('unsaved/1')))
     await close()
+    // Profile replacement can switch to a backup from another device.
+    // Its first conflict must not erase saved details needed after rollback.
+    await page.evaluate(async () => {
+      data.course.completed.pop()
+      delete data.handoffProfile
+      await save()
+    })
+    await setup()
+    await click('history')
+    await panel.getByRole('heading',{name:'Saved alternatives',exact:true}).waitFor()
+    assert.equal(await menus.count(),0)
+    await upload(variant)
+    await menus.first().selectOption('here')
+    await click('add')
+    await text(/Choices saved here/)
+    const otherProfile = (await stored()).local.handoffProfile
+    assert.notEqual(otherProfile,decided.local.handoffProfile)
+    await close()
+    await page.evaluate(async prior => {
+      data.handoffProfile = prior
+      await save()
+    },decided.local.handoffProfile)
+    await setup()
+    await click('history')
+    await panel.getByRole('heading',{name:'Saved alternatives',exact:true}).waitFor()
+    assert.equal(await menus.count(),2)
+    // An earlier backup of this same profile can restore a prior active
+    // result without undoing the on-device alternative archive.
+    await menus.first().selectOption('0')
+    await click('add')
+    await text(/Choices saved here/)
+    const displaced = (await stored()).local.course.events[0]
+    await close()
+    await page.evaluate(async prior => {
+      data.course.events = prior
+      await save()
+    },decided.local.course.events)
+    await setup()
+    await click('history')
+    await panel.getByRole('heading',{name:'Saved alternatives',exact:true}).waitFor()
+    assert.equal(await menus.count(),2)
+    const distinct = {...rows.attempts[0],ms:777}
+    await upload(await seal({attempts:[distinct]},key))
+    await menus.first().selectOption('0')
+    await click('add')
+    await text(/Choices saved here/)
+    await click('history')
+    await panel.getByRole('heading',{name:'Saved alternatives',exact:true}).waitFor()
+    assert.equal(await menus.count(),2)
+    assert.equal(await menus.first().locator('option').count(),5)
+    await menus.first().selectOption('1')
+    await click('add')
+    await text(/Choices saved here/)
+    assert.deepEqual((await stored()).local.course.events[0],displaced)
+    await close()
     assert.equal((await stored()).backup,'sentinel')
     assert.deepEqual(errors,[])
   })
+
+test('ungraded strict feedback and legacy skips survive transfer without a new vocabulary score', () => {
+  const strict = {...contact,kind:'feedback',ok:null,verdict:'unverified',checkedKind:'meaning'}
+  const skipped = {...contact,kind:'meaning',answer:'',effort:'Forgot',ok:false,at:at+1}
+  const packet = select({},[strict,skipped],['practice'])
+  assert.equal(Object.hasOwn(packet.practice[0],'ok'),false)
+  assert.doesNotMatch(JSON.stringify(packet),/answer|checkedKind|local only/)
+  const incoming = compare({practice:[]},[validate(packet)])
+  const log = merge({sessions:[]},[],incoming.receive)
+  assert.equal(log[0].kind,'feedback')
+  assert.equal(log[0].ok,undefined)
+  assert.equal(log[1].skipped,true)
+  assert.equal(log[1].ok,false)
+  assert.deepEqual(json(select({},log,['practice'])),json(packet))
+  assert.equal(compare(packet,[packet]).receive.practice.length,0)
+})

@@ -8,7 +8,7 @@ Choose a device keyboard, built-in keyboard, rōmaji conversion or recognition i
 
 In **Session**, starting an activity reserves its planned minutes immediately. If you stop early, adjust **Reserved today** under **Limits, priority & reserved time**. Reservations reset at local midnight. **Pin daily** keeps a recurring choice. Switching from manual planning back to guided planning clears unpinned edits for today.
 
-## Offline study in 0.5.2
+## Offline study in 0.5.3
 
 On the web, open the app over HTTPS or localhost while connected. In the course, choose **Tools → Offline downloads**. If your browser offers **Install app**, use it here or choose **Add to Home Screen** in the browser menu. To prepare for offline study, choose a pack.
 
@@ -36,7 +36,7 @@ Open **Tools → Import material**. Choose **Manual**, **Paste**, **File** or **
 
 In **Show recordings**, choose **Expired sources** to find older takes kept for milestone comparisons. Choose **30+ days earlier** to compare with a take recorded at least 30 days before the selected one for the same prompt and skill. Under **Retention and milestone rules → Save rule**, **First per prompt** keeps the first take for each prompt and skill combination.
 
-In **Automatic milestone choices**, automatic saving is off until you choose a preset or configure the rules and select **Apply milestone choices**. **Assessment** selects the first eligible saved take for a prompt and skill within the chosen interval; **Achievement** uses an improved self-rating; **Combined** applies both. You can independently change the interval, event and skill. Matching takes are saved as protected milestones with the reasons shown in the library; two matches produce one take. Achievement needs a self-rating. Change the choices or select **Off** and apply before recording to stop automatic saves. These choices never start the microphone or award a grade. Use **Delete take** in the recording library to remove an unwanted saved take.
+In **Automatic milestone choices**, automatic saving is off until you choose a preset or configure the rules and select **Apply milestone choices**. **Assessment** selects the first eligible saved take for a prompt and skill within the chosen interval; **Achievement** uses an improved self-rating; **Combined** applies both. You can independently change the interval, event and skill. Matching takes are saved as protected milestones with the reasons shown in the library; two matches produce one take. Achievement needs a self-rating. Combined waits for your rating before saving automatically. If you skip rating, you can still choose **Save matched take as milestone**. Change the choices or select **Off** and apply before recording to stop automatic saves. These choices never start the microphone or award a grade. Use **Delete take** in the recording library to remove an unwanted saved take.
 
 ### Practise with a personal MP3
 
@@ -128,6 +128,14 @@ The notebook experiment counts submitted prompts up to 60 seconds each. Reopenin
 
 **Research and privacy → Activity & reflections** offers optional context for future actions. Choose **Attach context to future study actions**, set **Current setting** and select **Save settings**. The setting applies until changed. Turning it off leaves ordinary study history intact. **Clear all annotations** removes reflections and private notes and turns context recording off. **Private summary** previews selected totals before download. Small groups may still be identifiable.
 
+## Interpreting your results
+
+In the course, a skipped question gives no accuracy credit. An ordinary skipped prompt can return for review. The separate seven-day check uses a reserved prompt only once. In a regular review, delayed credit requires a prior independent attempt on the same skill and prompt, plus enough time since the last recorded attempt in the section. An answer to a different question alone cannot establish that you retained this answer.
+
+**Device continuity** leaves playback details on the source device. Transferred listening grades remain in history, but a result without playback evidence needs a new listening check for independent credit. A complete profile backup carries more detail. Neither transfer method includes the locally saved alternatives from a conflict. Keep the original profile until you have verified the results.
+
+Strict checking applies to the course. For the original vocabulary routine, choose **Strict vocabulary checks** before starting a new eligible session. Active experiments keep their original rules.
+
 ## Walk through a course recommendation
 
 1. Open **Results → Independent performance** to see your checked answers by skill. Switch to **Course**. **Recommended next** shows the next section or a due review. Under **My next step**, open **Why this step?** to see the independent results behind the suggestion.
@@ -137,7 +145,7 @@ The notebook experiment counts submitted prompts up to 60 seconds each. Reopenin
 
 ## Troubleshooting
 
-- If offline content is missing, reconnect, save a pack and check the cache. Restart to load an update.
+- If offline content is missing, reconnect, save a pack and check the cache. If the staged version is incomplete, choose **Repair update** while connected. Finish any open activities and choose **Restart app** to load the update.
 - If audio does not play, check the device volume and installed Japanese or English voices. **Require a recording** needs an available recording.
 - If photo recognition is unavailable, use Android or paste recognized text. If a spreadsheet fails, export a smaller unencrypted CSV with values rather than formulas.
 - If recording fails, check microphone permission and whether the browser supports recording. Storage limits and retention rules can also prevent or remove saved takes.

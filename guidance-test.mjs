@@ -111,7 +111,7 @@ test('audio, speaking, choice and writing evidence stay separate', () => {
   const [audio,writing,speaking,grammar,practice] = state.questions
   const {events} = state.data.course
   events.push(result(speaking),result(grammar,{choice:true}),result(writing,{choice:true}),
-    result(audio,{plays:0}),result(audio,{source:'transcript'}),result(audio,{skill:'reading'}))
+    result(audio,{plays:0}),result(audio,{source:'transcript'}),result(audio,{source:'error'}),result(audio,{skill:'reading'}))
   const card = view(state)
   assert.match(card,/Listening · 0 of 1/)
   assert.match(card,/Writing · 0\/1/)
@@ -194,6 +194,13 @@ test('word prep respects exact senses, histories, the goal skill and escaped tex
   state.data.course.guidance = {words:'listening'}
   assert.doesNotMatch(view(state),/data-path="words/)
   check.played = false
+  assert.match(view(state),/data-path="words\/1"/)
+  state.log.push({key,kind:'initial',mode:'en',cue:'audio',at:8,ok:true,
+    plays:[{lang:'ja',word:keyFor(['みず','water'])}]})
+  assert.match(view(state),/data-path="words\/1"/)
+  state.log.push({key,kind:'initial',mode:'en',cue:'audio',at:9,ok:true,plays:[{lang:'ja',word:key}]})
+  assert.doesNotMatch(view(state),/data-path="words/)
+  state.log.push({key,kind:'initial',mode:'en',cue:'audio',at:10,ok:false,plays:[{lang:'ja',word:key}]})
   assert.match(view(state),/data-path="words\/1"/)
   state.data.course.guidance.prep = false
   assert.doesNotMatch(view(state),/data-path="words/)

@@ -50,6 +50,8 @@ assert.equal(comparison(library, latest, 'previous'), recent)
 assert.equal(comparison(library, latest, 'milestone'), marker)
 assert.equal(comparison(library, latest, 'week'), marker)
 assert.equal(comparison(library, latest, 'month'), marker)
+assert.equal(comparison([{...source,created:now-30*DAY+1}],latest,'month'),undefined)
+assert.equal(comparison([{...source,created:now-30*DAY}],latest,'month').id,source.id)
 assert.equal(comparison(library, marker, 'linked'), source)
 assert.equal(comparison([row(7, 40, { skill: 'other' }), row(8, 50, { prompt: 'other' })], latest, 'first'), undefined)
 assert.equal(comparison([row(1, 0), latest], latest, 'previous').id, 1)
@@ -70,6 +72,9 @@ assert.equal(triggerReasons([oldRated],triggers,input,now).length,2)
 assert.equal(triggerReasons([oldRated],triggers,{...input,event:'assisted'},now).length,0)
 assert.equal(triggerReasons([oldRated],triggers,{...input,skill:'listening'},now).length,0)
 assert.equal(triggerReasons([oldRated],triggers,{...input,rating:null},now).length,1)
+const intervalEdge = {...oldRated,created:now-triggers.days*DAY}
+assert.equal(triggerReasons([intervalEdge],triggers,input,now).length,2)
+assert.equal(triggerReasons([{...intervalEdge,created:intervalEdge.created+1}],triggers,input,now).length,1)
 assert.equal(triggerReasons([row(21, 1, {rating:1,event:'lesson'})],triggers,input,now).length,1)
 console.log('Voice retention, comparison, capacity and microphone checks passed with synthetic data.')
 
@@ -256,9 +261,15 @@ if (process.env.PLAYWRIGHT_CORE) {
       const row=all.find(r=>r.prompt==='new synthetic' && r.milestone)
       const archived=Voice._test.parseArchive(await Voice._test.makeArchive(db,[row.id]))[0]
       db.close()
-      return {reasons:archived.reasons,event:archived.event}
+      const old = all.find(r=>r.id===999)
+      const settings = {days:30}
+      const later = Date.now()+31*Voice._test.DAY
+      const plan = Voice._test.retention([old,row],settings,later)
+      return {reasons:archived.reasons,event:archived.event,protected:archived.milestone,
+        expired:plan.remove.map(r=>r.id)}
     })
-    assert.deepEqual(archiveReasons,{reasons:['First saved take in 7 days','Self-rating improved from 1 to 2'],event:'lesson'})
+    assert.deepEqual(archiveReasons,{reasons:['First saved take in 7 days','Self-rating improved from 1 to 2'],
+      event:'lesson',protected:true,expired:[999]})
     await page.evaluate(() => Voice.open({prompt:'assisted synthetic',skill:'speaking',event:'lesson',play:()=>{}}))
     await page.getByText('Automatic milestone choices',{exact:true}).click()
     await page.locator('.trigger-preset').selectOption('assessment')

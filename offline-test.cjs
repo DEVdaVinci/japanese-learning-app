@@ -155,6 +155,14 @@ async function test() {
   await cache.delete(root + 'install.js')
   assert.equal((await send('status')).lessons, full.lessons - 1)
   offline = false
+  mapping += '\n// changed remote fixture'
+  await cache.delete(root + 'course-audio.js')
+  assert.equal((await read('course-audio.js')).status, 503)
+  mapping = mapSource
+  assert.equal(await (await read('course-audio.js')).text(), mapSource)
+  offline = true
+  assert.equal(await (await read('course-audio.js')).text(), mapSource)
+  offline = false
   assert.deepEqual(await send('save', true), full)
   source = html.replace('</html>', '<!-- changed --></html>')
   assert.match((await send('updates')).error, /new version number/)
@@ -246,11 +254,20 @@ async function test() {
   await target.put(script, bridge)
   await original.put(script, priorScript)
   await workerDb.put(key, Response.json(active))
-  const file = await target.match(root + 'study.js')
   await target.delete(root + 'study.js')
+  assert.equal((await send('status')).pendingMissing, 'study.js')
   assert.match((await send('restart', false, {version:update.available})).error, /Missing study.js/)
   assert.equal(await (await read('index.html')).text(), html)
-  await target.put(root + 'study.js', file)
+  assert.match((await send('repair', false, {version:update.available})).error, /Offline/)
+  assert.equal(await (await read('index.html')).text(), html)
+  offline = false
+  fail = ''
+  const repairedStage = await send('repair', false, {version:update.available})
+  assert.equal(repairedStage.pendingMissing, undefined)
+  assert.equal(repairedStage.pending, update.available)
+  assert.equal(repairedStage.version, full.version)
+  assert.equal(stores.size, 3)
+  offline = true
   const small = await send('restart', false, {version:update.available})
   assert.equal(small.version, update.available)
   assert.equal(small.lessons, full.lessons + 1)
@@ -270,6 +287,7 @@ async function test() {
   // still save lessons during an outage of the recording directory.
   await dispatch('install')
   assert.equal((await send('status')).withAudio, false)
+  fail = lessonClip
   stores.clear()
   await dispatch('install')
   const fallback = await send('status')

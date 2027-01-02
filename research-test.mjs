@@ -211,6 +211,7 @@ test('modal stores settings, links a private reflection, previews only chosen fi
     showModal() { this.open = true }
     close() { this.open = false; this.onclose() }
     focus() {}
+    click() { this.clicked = true }
     all(tag) {
       return this.children.flatMap(e => [...(e.tag === tag ? [e] : []), ...e.all(tag)])
     }
@@ -218,7 +219,10 @@ test('modal stores settings, links a private reflection, previews only chosen fi
   }
   const document = {body:new Element('body'), createElement: tag => new Element(tag)}
   const browser = {}
-  vm.runInNewContext(source,{document,window:browser})
+  let exported
+  class Blob { constructor(parts, options) { exported = {text:parts.join(''),type:options.type} } }
+  const URL = {createObjectURL: () => 'blob:synthetic', revokeObjectURL: () => {}}
+  vm.runInNewContext(source,{document,window:browser,Blob,URL,setTimeout:() => {}})
   const data = {}
   const log = []
   let saved
@@ -255,6 +259,18 @@ test('modal stores settings, links a private reflection, previews only chosen fi
   const preview = modal.querySelector('pre').textContent
   assert.equal(JSON.parse(preview).context.Quiet,1)
   assert.doesNotMatch(preview,/PRIVATE/)
+  await click('Download preview')
+  assert.equal(exported.text,preview)
+  assert.equal(exported.type,'application/json')
+  await click('Back')
+  await click('Open activity')
+  modal.querySelector('input').checked = false
+  await click('Save settings')
+  browser.Research.capture(data,log,[{kind:'review',at:123,ms:100,word:['PRIVATE','PRIVATE']}])
+  assert.equal(data.research.actions.length,1, 'withdrawal stops future annotation')
+  assert.equal(data.research.actions[0].note,'PRIVATE NOTE', 'withdrawal preserves prior annotations')
+  await click('Open private')
+  assert.equal(modal.querySelector('pre').textContent,'{}')
   await click('Back')
   await click('Open vocabulary')
   for (const input of modal.all('input').slice(0,4)) {
