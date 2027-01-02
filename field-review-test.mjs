@@ -44,6 +44,26 @@ for (const variant of variants) {
 assert.deepEqual(due(firstPass, start + week - 1), [])
 assert.deepEqual(due(firstPass), variants.map(q => q.key))
 const html = report(firstPass)
+{
+  const held = variants.find(q => q.chapter === 'lesson-1')
+  const base = bank.find(q=>q.unit === held.unit && q.skill==='practice' && !Followup.reserved(q))
+  const alt = {...base, formId:'v1/'+base.key, prompt:'New situation'}
+  const history=[]
+  const real = {ms:1000,choice:true}
+  const practice = record(history,base,start,real)
+  const different = record(history,alt,start+day,{...real,formId:alt.formId})
+  const repeated = record(history,alt,start+2*day,{...real,formId:alt.formId})
+  assert.deepEqual([practice.transfer,different.transfer,repeated.transfer],[true,true,false])
+  const after = record(history,held,start+2*day+week)
+  assert.equal(after.followup,true)
+  const view = report(history)
+  assert.match(view,/7.0 days since last section practice/)
+  assert.match(view,/3 prior attempts · 3 s recorded/)
+  assert.match(view,/Retained on this check/)
+  const unknown = report([...history.slice(0,-1),{...after,verified:false,verdict:'skipped'}])
+  assert.match(unknown,/Retention unknown/)
+  assert.doesNotMatch(unknown,/Retained on this check/)
+}
 assert.match(html, /data-path="followup"/)
 for (const pack of [...Course, ...FieldTasks]) assert(html.includes(pack.title))
 for (const q of variants) assert(!html.includes(q.prompt))

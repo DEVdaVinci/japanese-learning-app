@@ -24,14 +24,14 @@ const grade = (q, input) => StrictGrade.check(q, input).verdict
 
 test('each section gets one fresh question per supported skill, with stable review keys', () => {
   const practice = new Set(items.flatMap(q => [q.prompt, q.audio]))
-  assert.equal(forms.length, 66)
-  assert.equal(new Set(forms.map(q => q.formId)).size, 66)
-  assert.equal(new Set(forms.map(q => q.prompt)).size, 66)
-  for (const pack of Course.filter(p => /^(lesson-[123]|kanji)$/.test(p.id))) {
+  assert.equal(forms.length, 153)
+  assert.equal(new Set(forms.map(q => q.formId)).size, 153)
+  assert.equal(new Set(forms.map(q => q.prompt)).size, 153)
+  for (const pack of Course) {
     for (const [index, section] of pack.units.entries()) {
       const unitItems = items.filter(q => q.unit === pack.id+'/'+index)
       const checks = Testout.forms(unitItems)
-      assert.deepEqual(Array.from(checks, q => q.skill).sort(), ['grammar', 'reading'], section.title)
+      assert.deepEqual(Array.from(checks, q => q.skill).sort(), ['grammar','practice','reading'], section.title)
       for (const q of checks) {
         const original = originals.get(q.key)
         for (const field of ['key','unit','chapter','section','skill']) {
@@ -67,18 +67,49 @@ test('new keys grade only the specified response, including width and case varia
       assert.equal(grade(q, value+'!'), 'incorrect', q.key)
     }
     assert.equal(grade(q, '  '), 'skipped')
-    if (q.skill === 'reading') {
+    if (q.skill === 'reading' && /^(lesson-[123]|kanji)\//.test(q.unit)) {
       assert(!q.choices)
       const [accepted, rejected] = readings[index++]
       assert.equal(grade(q, accepted), 'correct', q.key)
       assert.equal(grade(q, rejected), 'incorrect', q.key)
-    } else {
+    } else if (q.skill !== 'reading') {
       assert.equal(new Set(q.choices).size, 3)
       assert.equal(q.choices.filter(c => grade(q, c) === 'correct').length, 1, q.key)
       for (const c of q.choices.filter(c => c !== q.answers[0])) assert.equal(grade(q, c), 'incorrect')
     }
   }
   assert.equal(index, readings.length)
+})
+
+test('new scenarios distinguish corrections, word order and who is speaking', () => {
+  const readings = [
+    ['WA','ha'], ['second','first'], ['water','coffee'],
+    ['２４','42'], ['36000','30600'], ['１９：３０','07:30'],
+    ['なお','Eri'], ['278','274'], ['guide','reporter'], ['100','1000'],
+    ['Thursday','Tuesday'], ['dorm','home'], ['east','west'], ['15','14'],
+    ['desk','drawer'], ['printing','sending'], ['radio','television'], ['west','east']
+  ]
+  const checks = forms.filter(q => q.skill==='reading' && !/^(lesson-[123]|kanji)\//.test(q.unit))
+  assert.equal(checks.length, readings.length)
+  for (const [i,q] of checks.entries()) {
+    const [accepted, rejected] = readings[i]
+    assert.equal(grade(q,accepted),'correct',q.key)
+    assert.equal(grade(q,rejected),'incorrect',q.key)
+  }
+  for (const [unit,correct,wrong] of [
+    ['lesson-1/1','れきしです。','にじです。'],
+    ['lesson-2/0','500 yen','50 yen'],
+    ['lesson-3/0','はたらく','はたらきる'],
+    ['lesson-3/2','こうえんでひるごはんをたべます。うちにかえります。','うちでひるごはんをたべます。こうえんにいきます。'],
+    ['kanji/7','八千八十円','八千八百円'],
+    ['kanji/12','三万千円','三万百円'],
+    ['advanced-3/1','料金は九百円から六百円に変更になりました。','料金は六百円から九百円に変更になりました。']
+  ]) {
+    const q = forms.find(q => q.unit===unit && q.skill==='practice')
+    assert(q.choices.includes(correct) && q.choices.includes(wrong),unit)
+    assert.equal(grade(q,correct),'correct',unit)
+    assert.equal(grade(q,wrong),'incorrect',unit)
+  }
 })
 
 test('kanji price and clock readings have one key and independent cues within the test', () => {
@@ -106,8 +137,7 @@ test('kanji price and clock readings have one key and independent cues within th
 
 test('unsupported items and delayed checks stay out, and saved sessions cannot mutate the bank', () => {
   const q = originals.get('lesson-1/0/0')
-  const unsupported = items.filter(item => !/^(lesson-[123]|kanji)\//.test(item.unit) ||
-    !['reading','grammar'].includes(item.skill))
+  const unsupported = items.filter(item => !['reading','grammar','practice'].includes(item.skill))
   assert.equal(Testout.forms([...unsupported, {...q, prompt:'Delayed recall · hidden'}]).length, 0)
   const saved = JSON.stringify(items)
   const queue = Testout.forms(items)

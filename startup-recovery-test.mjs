@@ -135,5 +135,33 @@ test('damaged startup stays read-only through preview, archives and restores ato
     await button('raw').waitFor()
     assert.equal(await page.evaluate(()=>ready),false)
     assert.deepEqual(await stored(), inconsistent)
+    // A partially written private reference needs the read-only route even
+    // when the rest of the profile would normally open without an exception.
+    await click('close')
+    await page.evaluate(({profile,label}) => new Promise((resolve,reject)=>{
+      const tx = db.transaction(['state','practice'],'readwrite')
+      profile.course = {events:[],completed:[],overrides:[],ratings:{},
+        settings:{threshold:90,maxDays:60,interval:7,retries:1},
+        bookPages:[{id:'ref1',unit:'hira/0',label,text:['invalid reference']}]}
+      tx.objectStore('state').put(profile,'local')
+      tx.objectStore('practice').clear()
+      tx.oncomplete=()=>resolve()
+      tx.onabort=()=>reject(tx.error)
+    }), {profile:after.state.local,label:attack})
+    const partial = await stored()
+    await page.reload()
+    await button('raw').waitFor()
+    assert.equal(await page.evaluate(()=>ready),false)
+    await click('raw')
+    await panel.getByText(/private reference text/).waitFor()
+    const archived = JSON.parse(await panel.locator('textarea').inputValue())
+    assert.deepEqual(archived.local.course.bookPages,partial.state.local.course.bookPages)
+    await click('home')
+    await click('saved')
+    const counts = panel.getByRole('row',{name:/Private reference pages/}).locator('td')
+    assert.deepEqual(await counts.allTextContents(),['Unknown','0'])
+    assert.equal(await page.evaluate(() => !!window.executed || !!document.querySelector('img[src=x]')),false)
+    await click('discard')
+    assert.deepEqual(await stored(),partial)
     assert.deepEqual(errors, [])
   })

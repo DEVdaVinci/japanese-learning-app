@@ -24,8 +24,11 @@
   // Even an unscored exposure uses up a fresh prompt. A repeated ordinary
   // review can never become a new variant.
   function observe(topic, e, q) {
-    const fresh = !topic.seen.has(q.key)
-    topic.seen.add(q.key)
+    // Practice and a reviewed test-out form can share an objective key but
+    // use different cues. Only a first encounter with each cue can transfer.
+    const cue = !reserved(q) && e.formId === 'v1/'+q.key ? e.formId : q.key
+    const fresh = !topic.seen.has(cue)
+    topic.seen.add(cue)
     if (reserved(q)) {
       if (!fresh) return
       const start = e.startedAt ?? e.at
@@ -36,7 +39,7 @@
     topic.last = Math.max(topic.last, e.at)
     if (!independent(e, q)) return
     topic.learned = true
-    if (!transfer(q)) return 'learning'
+    if (!transfer(q) && !(q.skill === 'practice' && cue !== q.key)) return 'learning'
     if (fresh) return 'transfer'
   }
 
@@ -44,7 +47,7 @@
 
   // This can run immediately before or after appending the graded event.
   function collect(course, item, prompt, questions) {
-    if (!reserved(prompt) && !transfer(prompt)) return item
+    if (!reserved(prompt) && !transfer(prompt) && !(prompt.formId && prompt.skill === 'practice')) return item
     const topic = emptyTopic()
     const group = target(prompt)
     const bank = new Map(questions.filter(q => target(q) === group).map(q => [q.key, q]))
@@ -69,7 +72,7 @@
       if (!reserved(q)) continue
       topics.set(target(q), emptyTopic())
       if (!chapters.has(q.chapter))
-        chapters.set(q.chapter, {learning:[], transfer:[], delayed:[], excluded:0, ready:0})
+        chapters.set(q.chapter, {learning:[], transfer:[], delayed:[], excluded:0, ready:0, observations:[]})
     }
     const events = (course.events || []).filter(e => Number.isFinite(e.at))
     events.sort((a,b) => a.at - b.at)
@@ -78,7 +81,23 @@
       const topic = q && topics.get(target(q))
       if (!topic) continue
       const row = chapters.get(q.chapter)
+      const prior = topic.last
       const stage = observe(topic, e, q)
+      if (stage === 'delayed' || stage === 'excluded') {
+        const elapsed = (e.startedAt ?? e.at) - prior
+        row.observations.push({
+          skill:q.skill, outcome:stage === 'delayed' ? e.verdict : 'unknown',
+          gap:Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : null,
+          count:topic.contacts || 0, effort:topic.effort || 0, timed:topic.timed || 0
+        })
+      }
+      if (!reserved(q)) {
+        topic.contacts = (topic.contacts || 0) + 1
+        if (Number.isFinite(e.ms) && e.ms >= 0) {
+          topic.effort = (topic.effort || 0) + e.ms
+          topic.timed = (topic.timed || 0) + 1
+        }
+      }
       if (stage === 'excluded') row.excluded++
       else if (stage) row[stage].push(e)
     }
@@ -105,6 +124,18 @@
     return events.length ? events.filter(e => e.verdict === 'correct').length + ' / ' + events.length : 'No checks'
   }
 
+  function detail(rows) {
+    if (!rows.length) return ''
+    const outcomes = {correct:'Retained on this check',incorrect:'Review this skill',unknown:'Retention unknown'}
+    const lines = rows.map(r => {
+      const delay = r.gap === null ? 'Unknown gap' : (r.gap/86400000).toFixed(1)+' days since last section practice'
+      const effort = r.timed ? Math.round(r.effort/1000)+' s recorded' : 'Time unknown'
+      return '<li>'+escapeText(r.skill)+' · '+outcomes[r.outcome]+'<br><small>'+delay+
+        ' · '+r.count+' prior attempts · '+effort+'</small></li>'
+    }).join('')
+    return '<details><summary>Delay and practice effort</summary><p>First follow-up per target. Time covers prior recorded responses for that target. It can omit reading, outside study and missing timings.</p><ul>'+lines+'</ul></details>'
+  }
+
   function view(course, questions) {
     const {chapters, ready, next} = evidence(course, questions, Date.now())
     const packs = [...(window.Course || []), ...(window.FieldTasks || [])]
@@ -119,7 +150,7 @@
         <div class="facts"><div>Learning<b>${score(row.learning)}</b></div>
         <div>First transfer<b>${score(row.transfer)}</b></div>
         <div>New after 7 days<b>${score(row.delayed)}</b>${split}</div></div>
-        ${row.excluded ? '<p>First attempts excluded from follow-up · ' + row.excluded + '</p>' : ''}</details>`
+        ${row.excluded ? '<p>First attempts excluded from follow-up · ' + row.excluded + '</p>' : ''}${detail(row.observations)}</details>`
     })
     const action = ready.length
       ? `<div class="actions"><button type="button" class="primary" data-path="followup">Start ${ready.length} new ${ready.length === 1 ? 'check' : 'checks'}</button></div>`

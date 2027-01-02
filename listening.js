@@ -254,6 +254,40 @@
     }
   }
 
+  // These are optional learner descriptions of one local file. Playback
+  // rate is an observed player setting, never a claim about how fast someone spoke.
+  const conditions = {speaker:'Speaker alias',accent:'Accent',style:'Speaking style'}
+  const conditionKeys = Object.keys(conditions)
+  function clipLabels(labels) {
+    return Object.fromEntries(conditionKeys.map(k => {
+      const value = typeof labels?.[k] === 'string' ? labels[k].trim().replace(/\s+/gu,' ').slice(0,40) : ''
+      return [k,value.toLowerCase() === 'unknown' ? '' : value]
+    }))
+  }
+  function practiceStart(saved, at, rate) {
+    const speeds = {...saved.speeds}
+    if (rate === 1 || rate === 0.75) speeds[rate] = (speeds[rate] || 0)+1
+    return {...saved,starts:saved.starts+1,last:at,rate,speeds}
+  }
+  function practiceGroups(rows, prompts, filters = {}) {
+    const groups = new Map()
+    for (const row of rows) {
+      if (!prompts.has(row.key)) continue
+      const labels = clipLabels(row.labels)
+      if (conditionKeys.some(k => filters[k] != null && filters[k] !== labels[k])) continue
+      const key = JSON.stringify(labels)
+      if (!groups.has(key)) groups.set(key,{labels,items:[],original:0,adjusted:0,earlier:0})
+      const group = groups.get(key)
+      group.items.push(row)
+      const original = row.speeds?.[1] ?? 0
+      const adjusted = row.speeds?.[0.75] ?? 0
+      group.original += original
+      group.adjusted += adjusted
+      group.earlier += Math.max(0,row.starts-original-adjusted)
+    }
+    return [...groups.values()]
+  }
+
   let active
   function open({ data, save }) {
     if (active) return active.focus()
@@ -289,7 +323,9 @@
       .ear .sound{padding:18px;background:var(--pale);border-radius:14px;display:grid;gap:12px}
       .ear .sound button{background:#fffefa;border:1px solid #91a9a1}
       .ear .sound .primary{background:var(--ink);color:white}
-      .ear select{max-width:100%}
+      .ear select,.ear .references input{max-width:100%}
+      .ear .references,.ear .preview,.ear .stored{display:grid;gap:12px;min-width:0}
+      .ear .tags[hidden]{display:none}
       .ear button:disabled{opacity:.55;cursor:default}
       .ear .choice{margin:0;font-weight:400}
       .ear summary{cursor:pointer;min-height:44px;padding:10px 0;font-weight:600}
@@ -340,7 +376,7 @@
         <small>Start with meanings, then type kana. After 24 hours, choose Assessment and Due for a delayed check. Each word has one bundled recording. Voice, accent and speaking style are unlabelled. Speed changes playback only.</small>
         <small>The adaptive mix puts due words first, then misses, unscored words and older scores. Word history includes study, previews and confirmed playback on this profile.</small>
         <small>Playback starts count as study contacts or previews for lesson checks. Only completed answers count toward listening scores. Typed answers appear in this round’s feedback and stay out of the saved results.</small>
-        <details><summary>Listening results · all sources</summary>${report()}</details>
+        <details><summary>Listening results · lesson recordings</summary>${report()}</details>
         ${button('references','Personal audio practice')}`
       update()
       $('[name=source]').focus()
@@ -350,12 +386,16 @@
       const prompts = personal
       panel.innerHTML = `<h3>Personal audio practice</h3>
         <p>Choose a word from your own lists and an MP3 you have permission to use. Check the match by ear. The voice, accent and answer are unverified. This practice earns no score.</p>
-        <small>Previewing is temporary. Saving keeps this prompt, audio and playback history separately on this device, even after switching or restoring study profiles. Anyone using this installation or browser profile can hear them. Profile backups, research exports and transfers exclude them. Remove each clip below to delete its history.</small>
+        <small>Previews are temporary. Saving keeps the prompt, audio, optional labels and playback history on this device across profile switches and restores. Anyone using this browser profile or installation can access them. Profile backups, research exports and transfers exclude them. Removing the clip deletes its labels and history.</small>
         <div class="references"></div>
-        <details><summary>Saved personal clips</summary><div class="stored"></div></details>
+        <details><summary>Saved personal clips</summary>
+          <div class="filters"></div><div class="stored"></div></details>
         ${button('setup','Back to listening lab')}`
       const area = $('.references')
       const stored = $('.stored')
+      const filters = $('.filters')
+      const selected = {}
+      const describe = labels => conditionKeys.map(k => conditions[k]+' · '+escape(labels[k] || 'Unknown')).join(' / ')
       if (!prompts.size) area.textContent = 'Add a personal vocabulary list first. You can still remove saved clips below.'
       else {
         area.innerHTML = `${field('prompt','Japanese and meaning',[...prompts.values()],0)}
@@ -388,16 +428,59 @@
         const chosen = area.querySelector('.preview')
         chosen.innerHTML = `<p>Unverified personal clip · ${escape(prompts.get(key))}</p>
           ${field('speed','Playback speed',{original:'Original · 1×',slow:'Adjusted · 0.75×'},'original')}
-          ${button('preview','Play personal clip')}${button('silence','Stop playback')}`
+          ${button('preview','Play personal clip')}${button('silence','Stop playback')}
+          <label><input type="checkbox" name="tag"> Include my own listening labels when saving</label>
+          <fieldset class="tags" hidden><legend>Optional labels</legend>
+            <small>Use an alias instead of a real name. Leave uncertain details blank. Labels come from you and are unverified. Changing labels keeps earlier starts separate.</small>
+            ${conditionKeys.map(k=>`<label>${conditions[k]}<input name="${k}" maxlength="40" autocomplete="off" placeholder="Unknown"></label>`).join('')}
+          </fieldset>`
+        if (saved?.labels) {
+          chosen.querySelector('[name=tag]').checked = true
+          chosen.querySelector('.tags').hidden = false
+          const labels = clipLabels(saved.labels)
+          for (const k of conditionKeys) chosen.querySelector('[name='+k+']').value = labels[k]
+        }
       }
       function notice(text) { if (panel.contains(stored)) $('.status').textContent = text }
       async function refresh() {
         try {
           const saved = await referenceStore(store => store.getAll())
           if (!panel.contains(stored)) return
-          stored.replaceChildren()
+          filters.replaceChildren()
+          const groups = practiceGroups(saved,prompts)
+          if (groups.length) {
+            filters.innerHTML = '<p>Filter practice by your own labels. These counts show playback starts, including interrupted plays. They do not measure understanding.</p>'
+            for (const k of conditionKeys) {
+              const values = [...new Set(groups.map(g => g.labels[k]))]
+              const index = values.indexOf(selected[k])
+              if (index < 0) delete selected[k]
+              const box = document.createElement('div')
+              box.innerHTML = field('filter-'+k,conditions[k],['All',...values.map(v=>v || 'Unknown')],index+1)
+              box.querySelector('select').onchange = e => {
+                selected[k] = values[Number(e.target.value)-1]
+                renderRows()
+              }
+              filters.append(box)
+            }
+          }
+          function renderRows() {
+            stored.replaceChildren()
+            const matching = practiceGroups(saved,prompts,selected)
+            if (groups.length && !matching.length) stored.textContent = 'No matching clips. Change a filter above.'
+            for (const group of matching) {
+              const header = document.createElement('div')
+              header.className = 'report'
+              header.innerHTML = `<strong>${describe(group.labels)}</strong>
+                <p>${group.items.length} ${group.items.length===1?'clip':'clips'} · Starts at 1× · ${group.original} · Starts at 0.75× · ${group.adjusted}</p>
+                ${group.earlier ? '<small>Earlier starts with unknown speed or labels · '+group.earlier+'</small>' : ''}`
+              stored.append(header)
+              group.items.forEach(addRow)
+            }
+            saved.filter(row => !prompts.has(row.key)).forEach(addRow)
+          }
+          renderRows()
           if (!saved.length) stored.textContent = 'No personal clips saved.'
-          for (const {key,starts,last,rate} of saved) {
+          function addRow({key,starts,last,rate}) {
             const row = document.createElement('div')
             const caption = prompts.get(key)
             row.innerHTML = `<p>${escape(caption || 'Clip without a matching prompt · '+(stored.children.length+1))}</p>
@@ -434,6 +517,7 @@
           notice('')
           if (e.target.name === 'prompt') clear()
           if (e.target.name === 'speed') stop()
+          if (e.target.name === 'tag') area.querySelector('.tags').hidden = !e.target.checked
           if (e.target.type === 'file') {
             const chosen = e.target.files[0]
             clear()
@@ -460,9 +544,7 @@
             if (audio !== player) return
             const at = Date.now(), rate = player.playbackRate
             privateStarts.set(binding,at)
-            record.starts++
-            record.last = at
-            record.rate = rate
+            record = practiceStart(record,at,rate)
             if (record.id) {
               const {key,id} = record
               try {
@@ -471,7 +553,7 @@
                   read.onsuccess = () => {
                     const saved = read.result
                     // A concurrent remove or replacement must win over a late playback.
-                    if (saved?.id === id) store.put({...saved,starts:saved.starts+1,last:at,rate},key)
+                    if (saved?.id === id) store.put(practiceStart(saved,at,rate),key)
                   }
                   return read
                 })
@@ -484,6 +566,12 @@
             const key = binding, blob = file
             try {
               const saved = {...record,id:crypto.randomUUID()}
+              const labels = area.querySelector('[name=tag]').checked
+                ? clipLabels(Object.fromEntries(conditionKeys.map(k => [k,area.querySelector('[name='+k+']').value])))
+                : clipLabels()
+              if (record.id && JSON.stringify(clipLabels(record.labels)) !== JSON.stringify(labels)) delete saved.speeds
+              if (Object.values(labels).some(Boolean)) saved.labels = labels
+              else delete saved.labels
               await referenceStore(store => store.put(saved,key))
               if (!saved.last) privateStarts.delete(key)
               if (file === blob) clear()
@@ -699,5 +787,5 @@
     dialog.showModal()
     setup()
   }
-  window.Ear = { open, _test: { catalog, sources, choices, queue, history, level, dueAt, outcome, summary, source, contact, startPlayback, exposure, personalPrompts, scheduledContacts, checkFile, day } }
+  window.Ear = { open, _test: { catalog, sources, choices, queue, history, level, dueAt, outcome, summary, source, contact, startPlayback, exposure, personalPrompts, scheduledContacts, checkFile, clipLabels, practiceStart, practiceGroups, day } }
 })()

@@ -35,6 +35,7 @@ import android.app.AlertDialog;
 import android.graphics.Color;
 
 import java.io.IOException;
+import java.io.DataInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.ByteArrayOutputStream;
@@ -259,16 +260,26 @@ public final class MainActivity extends Activity {
         // Personal examples use a single local MP3. A mixed media/document
         // request must never broaden the course import picker's allowlist.
         boolean plain = false;
+        boolean jpeg = false, png = false;
+        int count = 0;
         for (String group : accepted) {
             if (group == null) return null;
             for (String part : group.split(",", -1)) {
                 String type = part.trim().toLowerCase(Locale.ROOT);
+                count++;
+                if (type.equals("image/jpeg")) jpeg = true;
+                else if (type.equals("image/png")) png = true;
+                else if (type.startsWith("image/")) return null;
                 if (type.equals("audio/mpeg") || type.equals(".mp3")) {
                     if (accepted.length != 1 || group.contains(",")) return null;
                     return new String[] {"audio/mpeg"};
                 }
             }
         }
+        // WebView may pass the preview's exact pair as one group or two.
+        // OCR continues to use the dedicated photo picker and decoder.
+        if (jpeg || png) return count == 2 && jpeg && png
+                ? new String[] {"image/jpeg", "image/png"} : null;
         for (String group : accepted) {
             for (String type : group.split(",")) {
                 switch (type.trim().toLowerCase(Locale.ROOT)) {
@@ -311,8 +322,36 @@ public final class MainActivity extends Activity {
         Uri uri = grantedDocument(data);
         if (uri == null) return null;
         String mime = getContentResolver().getType(uri);
-        for (String allowed : types) if (allowed.equalsIgnoreCase(mime)) return uri;
+        for (String allowed : types) {
+            if (!allowed.equalsIgnoreCase(mime)) continue;
+            if (allowed.startsWith("image/") && !validPreviewImage(uri, allowed)) return null;
+            return uri;
+        }
         return null;
+    }
+
+    // A provider's reported length can be absent or inaccurate. Check the
+    // signature and read at most 8 MiB plus one byte on the validation worker.
+    // Pass only the original temporary document grant to the file input.
+    private boolean validPreviewImage(Uri uri, String mime) {
+        final int limit = 8 * 1024 * 1024;
+        try (InputStream source = getContentResolver().openInputStream(uri)) {
+            if (source == null) return false;
+            long signature = new DataInputStream(source).readLong();
+            if ("image/jpeg".equals(mime) ? (signature >>> 40) != 0xffd8ffL :
+                    signature != 0x89504e470d0a1a0aL) return false;
+            byte[] buffer = new byte[16384];
+            int remaining = limit - 8;
+            while (remaining > 0) {
+                int read = source.read(buffer, 0, Math.min(remaining, buffer.length));
+                if (read < 0) return true;
+                if (read == 0) return false;
+                remaining -= read;
+            }
+            return source.read() == -1;
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
+        }
     }
 
     // Picker filters are hints. Validate the grant and the returned provider
@@ -756,6 +795,25 @@ public final class MainActivity extends Activity {
             html.substring(position).replace("<script>", "<script nonce=\"" + nonce + "\">");
     }
 
+    // Keep the stable IndexedDB origin without a data: main-frame load.
+    // Only this exact document is served as HTML. All other navigation is denied.
+    private WebResourceResponse lessonDocument(Uri uri) {
+        if (uri != null && LESSON_URL.equals(uri.toString())) {
+            try (InputStream input = getAssets().open("index.html");
+                 ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
+                byte[] chunk = new byte[8192];
+                int count;
+                while ((count = input.read(chunk)) != -1) buffer.write(chunk, 0, count);
+                byte[] html = offlinePage(buffer.toString("UTF-8")).getBytes("UTF-8");
+                return new WebResourceResponse("text/html", "UTF-8",
+                    new java.io.ByteArrayInputStream(html));
+            } catch (IOException unavailable) {
+                return new WebResourceResponse("text/plain", "UTF-8", 500, "Lesson unavailable", null, null);
+            }
+        }
+        return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", null, null);
+    }
+
     // Serve relative scripts and styles from the APK while keeping the existing storage origin.
     private WebResourceResponse lessonAsset(Uri uri) {
         String path = uri.getPath();
@@ -809,6 +867,7 @@ public final class MainActivity extends Activity {
         browser.addJavascriptInterface(exports, "StudyDocuments");
         browser.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (request.isForMainFrame()) return lessonDocument(request.getUrl());
                 return lessonAsset(request.getUrl());
             }
 
@@ -873,16 +932,7 @@ public final class MainActivity extends Activity {
                 return true;
             }
         });
-        try (InputStream input = getAssets().open("index.html");
-             ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
-            byte[] chunk = new byte[8192];
-            int count;
-            while ((count = input.read(chunk)) != -1) buffer.write(chunk, 0, count);
-            browser.loadDataWithBaseURL(LESSON_URL, offlinePage(buffer.toString("UTF-8")),
-                                         "text/html", "UTF-8", null);
-        } catch (IOException ex) {
-            throw new IllegalStateException("Unable to open the bundled lesson", ex);
-        }
+        browser.loadUrl(LESSON_URL);
     }
 
     @Override

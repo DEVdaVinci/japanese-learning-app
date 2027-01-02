@@ -58,6 +58,22 @@ def inspect_photo():
     for token in ("FLAG_GRANT_READ_URI_PERMISSION", "checkUriPermission(", "isDocumentUri(",
                   '!"content".equals(uri.getScheme())', "getClipData() != null"):
         require(token in grants, "Review incoming document grant: " + token)
+    # The textbook page preview is a file input. The OCR image picker above
+    # has a separate result code, MIME policy and cancellable decoder.
+    chooser = host[host.index("public boolean onShowFileChooser("):host.index("public void onPermissionRequest(")]
+    for token in ("view != browser", "LESSON_URL.equals(view.getUrl())", "documentTypes(params)",
+                  "ACTION_OPEN_DOCUMENT", "CATEGORY_OPENABLE", "EXTRA_MIME_TYPES, types",
+                  "EXTRA_LOCAL_ONLY, true", "FLAG_GRANT_READ_URI_PERMISSION", "PICK_DOCUMENT"):
+        require(token in chooser, "Review local document picker: " + token)
+    preview = host[host.index("private static String[] documentTypes("):host.index("private void validatePhoto(")]
+    for token in ('new String[] {"image/jpeg", "image/png"}', "count == 2 && jpeg && png",
+                  "grantedDocument(data)", "getContentResolver().getType(uri)", "validPreviewImage(uri, allowed)",
+                  "8 * 1024 * 1024", "openInputStream(uri)", "0xffd8ffL", "0x89504e470d0a1a0aL",
+                  "Math.min(remaining, buffer.length)", "source.read() == -1"):
+        require(token in preview, "Review preview size, type or signature check: " + token)
+    for token in ("takePersistableUriPermission", "setAllowContentAccess(true)",
+                  "setAllowFileAccess(true)", "FLAG_GRANT_PERSISTABLE_URI_PERMISSION"):
+        require(token not in host, "Review document or WebView access: " + token)
     result = host[host.index("!= PICK_IMAGE"):host.index("private void photoResult(")]
     require("validatePhoto(data, active);" in result and "photoReader == active" in result
             and "active.read(" not in result, "Review picker dispatch and cancellation")
@@ -84,7 +100,7 @@ def inspect_photo():
     require(re.search(r'window\.photoResult\("\s*\+\s*JSONObject\.quote\(text\)\s*\+\s*","\s*\+\s*'
                       r'JSONObject\.quote\(error\)\s*\+\s*"\)"', host),
             "Review the OCR text/error callback")
-    print("PASS Activity and reader match Java staging. Local picker, bitmap input and text/error bridge markers found")
+    print("PASS Staged local picker, bounded JPEG/PNG preview, OCR bitmap and text/error bridge checks")
 
 
 def main():

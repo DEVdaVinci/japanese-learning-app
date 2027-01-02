@@ -70,7 +70,7 @@ async function patchUpgrade(browser, origin, previous, publish) {
   await open()
   assert.equal(await page.evaluate(() => window.Packs.version), current)
   assert.equal(await page.evaluate(() => window.fixtureScoring), current)
-  assert.deepEqual(await page.evaluate(() => ['0.5.2','0.5.3','41.0.0'].map(v => window.Packs.accepts(v))), [true,true,false])
+  assert.deepEqual(await page.evaluate(() => ['0.5.2','0.5.3','0.5.4','41.0.0'].map(v => window.Packs.accepts(v))), [true,true,true,false])
   await page.context().close()
 }
 
@@ -80,7 +80,7 @@ async function run() {
     const name = req.url.slice(1) || 'index.html'
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Content-Type', types[name.split('.').pop()] || 'application/octet-stream')
-    if (['0.5.1','0.5.2'].includes(release)) {
+    if (['0.5.1','0.5.2','0.5.3'].includes(release)) {
       const legacy = release === '0.5.1'
       if (name === 'index.html') {
         const old = original.replace('· ' + current, '· ' + release)
@@ -119,7 +119,7 @@ async function run() {
       server.listen(0,'127.0.0.1',resolve)
     })
     const origin = 'http://127.0.0.1:' + server.address().port
-    for (const previous of ['0.5.1','0.5.2']) {
+    for (const previous of ['0.5.1','0.5.2','0.5.3']) {
       release = previous
       await patchUpgrade(browser, origin, previous, () => { release = 'original' })
     }

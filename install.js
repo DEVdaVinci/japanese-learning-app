@@ -17,7 +17,9 @@
   // Listening compatibility only. A scoring change still waits for a restart.
   function accepts(required) {
     const installed = courseVersion()
-    return !required || required === installed || (required === '0.5.2' && installed === '0.5.3')
+    const compatible = ['0.5.2', '0.5.3', '0.5.4']
+    return !required || required === installed ||
+      (compatible.includes(installed) && compatible.includes(required) && compatible.indexOf(required) < compatible.indexOf(installed))
   }
 
   function requiredVersion() {

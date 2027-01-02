@@ -122,6 +122,27 @@
   const question = q => object(q) && text(q.key) && text(q.unit) && text(q.skill) &&
     text(q.prompt) && array(q.answers, text, 1) && (q.choices == null || array(q.choices, text, 1))
 
+  // Match the reference editor's plain-text limits. A course update may have
+  // retired the original unit, so its identifier need not be in today's pack.
+  function bookPages(pages) {
+    if (pages === undefined) return true
+    if (!Array.isArray(pages) || pages.length > 120) return false
+    const ids = new Set()
+    const labels = new Set()
+    for (const page of pages) {
+      if (!object(page) || Object.keys(page).length !== 4 ||
+          !string(page.id) || !/^[A-Za-z0-9_-]{1,64}$/.test(page.id) || ids.has(page.id) ||
+          !string(page.unit) || !/^[A-Za-z0-9_-]{1,80}\/\d{1,6}$/.test(page.unit) ||
+          !text(page.label) || page.label.length > 120 || /[\r\n\0]/.test(page.label) ||
+          !text(page.text) || page.text.length > 12000 || page.text.includes('\0')) return false
+      const label = encode([page.unit, page.label.trim()])
+      if (labels.has(label)) return false
+      labels.add(label)
+      ids.add(page.id)
+    }
+    return true
+  }
+
   function courseSession(session) {
     if (session == null) return true
     if (!object(session) || session.version !== 1 || !text(session.kind) ||
@@ -145,7 +166,7 @@
   function course(c) {
     if (!object(c) || !object(c.settings)) return false
     const p = c.settings
-    return array(c.events, courseEvent) &&
+    return array(c.events, courseEvent) && bookPages(c.bookPages) &&
       array(c.completed, text) && array(c.overrides, text) && object(c.ratings) &&
       (p.script == null || answerModes.includes(p.script)) &&
       (p.order == null || ['book', 'kana'].includes(p.order)) &&
@@ -195,7 +216,7 @@
         (s.breaks == null || array(s.breaks,b => object(b) && safeLabel(b.reason)))) &&
       (local.plans == null || object(local.plans) && Object.entries(local.plans).every(([d,w]) => date(d) && words(w))) &&
       (local.previews == null || array(local.previews, p => audio(p) && text(p.key))) &&
-      (local.course == null || (object(local.course) && array(local.course.events, courseEvent) &&
+      (local.course == null || (object(local.course) && array(local.course.events, courseEvent) && bookPages(local.course.bookPages) &&
         courseSession(local.course.session) && courseSession(local.course.assessment))), message)
   }
 
@@ -471,11 +492,13 @@
         <h3>${local.sessions.length} sessions · ${stored.practice.length} contacts</h3>
         <p>${local.lists.length} lists · ${Object.keys(local.plans).length} planned days ·
           ${local.course?.events.length || 0} course attempts ·
+          ${local.course?.bookPages?.length || 0} private reference pages ·
           ${local.run || local.course?.session ? 'Lesson in progress' : 'No paused lesson'}
           ${local.course?.assessment ? '· Paused skill check' : ''}</p>
         ${stored.last ? `<small>Last restore · ${when(stored.last.at)}</small>` : ''}
         <section class="card"><h3>Back up this profile</h3>
-          <p>This unencrypted file can include identifiers, notes, lists, settings, plans, progress, answers, transcripts, timing history and unfinished lessons. Store it privately.
+          <p>This unencrypted file can include identifiers, notes, lists, settings, plans, progress, answers, transcripts, timing history and unfinished lessons.
+          It includes the full text of saved private reference pages. Store it privately.
           Voice recordings stay on this device.</p>
           <div class="actions">${button('export', 'Export backup', 'primary')}
             ${button('save', stored.saved ? 'Update device backup' : 'Save device backup')}</div>
@@ -499,7 +522,9 @@
     async function exportFile(raw) {
       const file = raw ?? await backup(source.local, source.stored.practice)
       show(`<h3>Keep your copy private</h3>
-        <p>This file contains your study history in plain text. Save it somewhere you trust.</p>
+        <p>This file contains your study history in plain text.
+        ${raw ? 'It may include private reference text.' : 'It includes the full text of saved private reference pages.'}
+        Save it somewhere you trust.</p>
         <div class="actions"><a class="primary">Download JSON</a></div>
         <p>If downloads are unavailable, select and copy the complete text to a private file.
         ${raw ? 'Keep this raw copy for repair. Restore accepts verified profile backups only.' :
@@ -517,12 +542,12 @@
       const metrics = (local, practice) => [local.lists.length, Object.keys(local.plans).length,
         local.sessions.length, practice.length, practice.length ? when(practice.at(-1).at) : '—',
         local.course?.events.length || 0, local.run || local.course?.session ? 'Yes' : 'No',
-        local.course?.assessment ? 'Yes' : 'No']
+        local.course?.assessment ? 'Yes' : 'No', local.course?.bookPages?.length || 0]
       const after = metrics(input.local, input.practice)
       const damaged = startup && !source.previous
       const before = damaged ? after.map(() => 'Unknown') : metrics(source.local, source.stored.practice)
       const rows = ['Lists', 'Planned days', 'Sessions', 'Practice contacts', 'Last contact',
-        'Course attempts', 'Paused lesson', 'Paused skill check']
+        'Course attempts', 'Paused lesson', 'Paused skill check', 'Private reference pages']
       show(`<div class="kicker">Restore preview</div><h3>Compare profiles</h3>
         <p>Backup created ${when(input.createdAt)} · Checksum verified</p>
         <table aria-label="Profile comparison"><thead><tr><th scope="col">Study data</th>
@@ -531,7 +556,7 @@
         </tbody></table>
         <p class="note bad">${replay ? 'You already restored this backup. Later changes will be lost. ' : ''}
           Research logging stays off unless both profiles have opted in.
-          This replaces all local progress, settings and lists, including any paused lesson.
+          This replaces all local progress, settings, lists and private reference pages, including any paused lesson.
           Profiles cannot be merged.</p>
         <p>${damaged ? 'We’ll keep the original data on this device for repair. This replaces any earlier damaged copy. Export it from Backup & restore.' :
           'We’ll keep one copy of the profile you replace, overwriting the previous rollback copy.'}

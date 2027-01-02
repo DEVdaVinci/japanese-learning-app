@@ -2,7 +2,7 @@
 // refreshed independently through the pack dialog.
 const root = self.registration.scope
 const prefix = 'japanese-course:' + root + ':'
-const revision = '0.5.3'
+const revision = '0.5.4'
 const catalog = prefix + 'catalog'
 const record = root + '.pack-' + revision
 const page = root + 'index.html'
@@ -304,7 +304,7 @@ async function serve(request) {
   // Only a script request for the downloads dialog gets this compatibility
   // handler. The lesson page, questions, grading and clips stay on 0.5.1.
   if (request.destination === 'script' && key === root + 'install.js' &&
-      pack?.version === '0.5.1' && ['0.5.2','0.5.3'].includes(pack.pending?.version)) {
+      pack?.version === '0.5.1' && ['0.5.2','0.5.3','0.5.4'].includes(pack.pending?.version)) {
     const staged = await caches.match(key, {cacheName:pack.pending.name})
     if (staged && pack.pending.hashes[key] === await fingerprint(await staged.clone().arrayBuffer())) return staged
   }

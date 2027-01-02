@@ -70,14 +70,20 @@ async function run(page) {
 
   const expected = {
     reading:{key:unit+'/0', answer:'705', cue:'七百五円'},
-    grammar:{key:unit+'/4', answer:'ななまんえん', cue:'七万円'}
+    grammar:{key:unit+'/4', answer:'ななまんえん', cue:'七万円'},
+    practice:{key:unit+'/5', answer:'七円', cue:'10-yen coin'}
   }
   function checkForm(event, skill, fresh) {
     const target = expected[skill]
     assert.equal(event.key,target.key)
     assert.equal(event.formId,'v1/'+target.key)
     assert.equal(event.freshForm,fresh)
-    assert.equal(event.transfer,fresh)
+    // A dispute retains the exposure and original classification, while
+    // withdrawing this grade from verified transfer evidence.
+    if (event.disputedAt) {
+      assert.equal(event.originalTransfer,fresh)
+      assert.equal(event.transfer,false)
+    } else assert.equal(event.transfer,fresh)
     assert(event.prompt.includes(target.cue))
     assert.equal(event.kind,'Test out')
     assert.equal(event.unit,unit)
@@ -96,7 +102,11 @@ async function run(page) {
       assert.equal(await page.locator('main h1').innerText(),'Independent check')
       const skill = Object.keys(expected).find(name => cue.includes(expected[name].cue))
       if (!skill) {
-        // The listening and transfer prompts keep their regular keys.
+        // Only listening keeps the original prompt.
+        const run = await session()
+        const item = run.queue[run.pos]
+        assert.equal(item.skill,'listening')
+        assert.equal(item.formId,undefined)
         await go('pass')
       } else {
         assert(!seen.has(skill))
@@ -114,7 +124,7 @@ async function run(page) {
           const saved = course.session.queue[course.session.pos]
           assert.equal(saved.prompt,cue)
           assert.equal(saved.formId,'v1/'+expected[skill].key)
-          assert.equal(course.session.queue.filter(q=>q.formId).length,2)
+          assert.equal(course.session.queue.filter(q=>q.formId).length,3)
           await open()
           assert.equal(await page.locator('.task').innerText(),cue)
           assert.deepEqual(await page.locator('.choices button').allInnerTexts(),choices)
@@ -160,12 +170,17 @@ async function run(page) {
       }
       await go('next')
     }
-    assert.equal(seen.size,2)
+    assert.equal(seen.size,3)
     await page.getByRole('heading',{name:'Review your answers'}).waitFor()
+    const summary = await page.locator('main').textContent()
+    for (const event of (await events()).slice(-3)) {
+      assert.ok(event.explanation?.trim())
+      assert.ok(summary.includes(event.explanation))
+    }
     await open()
   }
   const history = await events()
-  assert.equal(history.length,4)
+  assert.equal(history.length,6)
   assert.equal(history.filter(e=>e.disputedAt).length,1)
   for (const skill of Object.keys(expected)) {
     const both = history.filter(e=>e.skill===skill)

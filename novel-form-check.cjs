@@ -6,7 +6,8 @@ const {chromium} = require(process.env.PLAYWRIGHT_CORE || 'playwright-core')
 const origin = 'https://independent-forms.invalid'
 const start = Date.UTC(2026, 2, 1, 12)
 const unit = 'lesson-2/0'
-const answers = {reading:'200', grammar:'あれ'}
+const answers = {reading:'200', grammar:'あれ', practice:'500 yen'}
+const cues = {reading:'にひゃくえん', grammar:'じてんしゃ', practice:'three parcels'}
 
 async function run(page) {
   const errors = []
@@ -52,10 +53,10 @@ async function run(page) {
       assert.equal(await page.locator('main h1').innerText(), 'Independent check')
       const cue = await prompt()
       assert(!/^Delayed/i.test(cue))
-      const skill = cue.includes('にひゃくえん') ? 'reading' : cue.includes('じてんしゃ') ? 'grammar' : null
+      const skill = Object.keys(cues).find(k => cue.includes(cues[k]))
       if (!skill) {
-        // Isolate the two replacement forms from playback and transfer practice.
-        assert(originals.some(q => ['listening','practice'].includes(q.skill) && q.prompt===cue), cue)
+        // Listening retains its original question and recording.
+        assert.equal(cue,original('listening').prompt)
         await go('pass')
       } else {
         assert(!seen.has(skill))
@@ -70,10 +71,11 @@ async function run(page) {
           assert.equal(await page.locator('main h1').innerText(), 'Independent check')
           assert.deepEqual(await page.locator('.choices button').allInnerTexts(), choices)
         }
-        if (skill==='grammar') {
+        if (skill==='grammar' || skill==='practice') {
           const choices = await page.locator('.choices button').allInnerTexts()
           const index = choices.indexOf(answers[skill])
           assert.notEqual(index,-1)
+          assert.equal(choices.filter(c=>c===answers[skill]).length,1)
           await go('answer/'+index)
         } else {
           await page.locator('#courseAnswer').fill(answers[skill])
@@ -85,8 +87,13 @@ async function run(page) {
         if(nextInQueue){
           assert.equal(await feedback.locator('strong').count(),0,'no answer leak between independent prompts')
           assert.equal(await page.locator('[data-path="modelAudio"]').count(),0,'no model audio before independent checks end')
+          assert.equal(await page.locator('[data-path="selfCheck"]').count(),0)
+          for (const answer of Object.values(answers))
+            assert.ok(!(await feedback.innerText()).includes(answer))
         }
         const event = (await events()).at(-1)
+        assert.equal(event.skill,skill)
+        assert.deepEqual(event.reference,[answers[skill]])
         assert.equal(event.key,key(skill))
         assert.equal(event.formId,'v1/'+key(skill))
         assert.equal(event.freshForm,!repeat)
@@ -99,7 +106,7 @@ async function run(page) {
       }
       await go('next')
     }
-    assert.equal(seen.size,2)
+    assert.equal(seen.size,3)
     assert.equal(await page.getByRole('heading',{name:'Review your answers'}).count(),1)
     for(const ev of observed.values()){
       assert.equal(ev.verdict,'correct')
@@ -117,13 +124,15 @@ async function run(page) {
   await open()
   await page.locator('.tabs [data-path="report"]').click()
   await go('due')
-  for (let i=0; i<2; i++) {
+  for (let i=0; i<3; i++) {
     const cue = await prompt()
     const skill = [...observed.keys()].find(name => original(name).prompt===cue)
     assert(skill, 'Unexpected review cue '+cue)
-    if (skill==='grammar') {
+    if (skill==='grammar' || skill==='practice') {
       const choices = await page.locator('.choices button').allInnerTexts()
-      await go('answer/'+choices.indexOf(original(skill).answers[0]))
+      const index = choices.indexOf(original(skill).answers[0])
+      assert.notEqual(index,-1)
+      await go('answer/'+index)
     } else {
       await page.locator('#courseAnswer').fill(original(skill).answers[0])
       await go('check')
@@ -138,7 +147,7 @@ async function run(page) {
   }
   assert.equal(observed.size,0)
   await open()
-  assert.equal((await events()).filter(e=>e.formId).length,4)
+  assert.equal((await events()).filter(e=>e.formId).length,6)
   assert.deepEqual(errors,[])
   console.log('PASS independent Lesson 2 prompts, saved forms, repeat exposure and shared review keys')
 }

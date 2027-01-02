@@ -138,6 +138,23 @@ for (const [i,p] of packs.entries()) {
     }
     const practiceCues=new Set(normal.map(cue))
     const fresh=test.queue.filter(q=>!practiceCues.has(cue(q)))
+    // Count genuine replacements in the shipping controller, after shuffling.
+    // A renamed lesson cue or a reused listening clip cannot earn a new ID.
+    if (!script && !field) {
+      assert.equal(fresh.length,3,unit+' distinct written checks')
+      assert.deepEqual(Array.from(fresh,q=>q.skill).sort(),['grammar','practice','reading'],unit)
+      assert.equal(test.queue.filter(q=>q.formId).length,3,unit+' alternate IDs')
+      for (const q of fresh) {
+        const original = normal.find(row => row.key===q.key)
+        assert.equal(original?.skill, q.skill, q.key+' objective')
+        assert.equal(q.formId,'v1/'+q.key)
+        assert.equal(q.audio,undefined,q.key+' unexpected audio')
+        assert(q.feedback?.trim() && q.complete,q.key+' closed alternate')
+        const check=input=>env.StrictGrade.check(q,input).verdict
+        for (const value of q.answers) assert.equal(check(value),'correct',q.key+' variant')
+        if (q.choices) assert.equal(q.choices.filter(c=>check(c)==='correct').length,1,q.key+' options')
+      }
+    }
     for (const [pos,q] of test.queue.entries()) {
       assert(!reserved(q),q.key+' exposes a delayed task during test-out')
       test.pos=pos

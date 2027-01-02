@@ -16,7 +16,10 @@ function fixture(apk) {
     'return lessonAsset(request.getUrl());', 'settings.setDomStorageEnabled(true);',
     'settings.setBlockNetworkLoads(true);', 'settings.setAllowContentAccess(false);',
     'settings.setAllowFileAccess(false);', 'settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);',
-    'browser.loadDataWithBaseURL(LESSON_URL, offlinePage(buffer.toString("UTF-8"))',
+    'browser.addJavascriptInterface(new StudyPhoto(), "StudyPhoto");',
+    'browser.addJavascriptInterface(exports, "StudyDocuments");',
+    'frame-src \'none\'', 'img-src \'self\' data: blob:', 'EXTRA_LOCAL_ONLY, true',
+    'browser.loadUrl(LESSON_URL);', 'if (request.isForMainFrame()) return lessonDocument(request.getUrl());',
     'browser.addJavascriptInterface(new LessonSpeech(), "LessonSpeech");'
   ]) assert(host.includes(statement),'Review WebView setup: '+statement)
   assert.match(host,/boolean shouldOverrideUrlLoading\([^)]*\)\s*\{\s*return true;\s*\}/)
@@ -27,7 +30,7 @@ function fixture(apk) {
     assert.equal(found.length,1,'Review Java fixture extraction for '+name)
     return found[0][2]
   }
-  const methods = ['audioAsset','clip','isLessonOrigin','offlinePage','lessonAsset',
+  const methods = ['audioAsset','clip','isLessonOrigin','offlinePage','lessonDocument','lessonAsset',
     'isMicrophoneRequest','grantRecordingIfFocused','denyRecording','onPermissionRequest',
     'onPermissionRequestCanceled'].map(method)
   const source = `
@@ -43,6 +46,7 @@ class BridgeFixture {
     static class Uri {
         URI uri;
         Uri(String url) { uri = URI.create(url); }
+        public String toString() { return uri.toString(); }
         String getScheme() { return uri.getScheme(); }
         String getEncodedAuthority() { return uri.getRawAuthority(); }
         String getPath() { return uri.getPath(); }
@@ -137,6 +141,7 @@ class BridgeFixture {
                 "https://" + LESSON_HOST + ".invalid/study.js", "https://x@" + LESSON_HOST + "/study.js",
                 "https://" + LESSON_HOST + ":8080/study.js", "file:///study.js",
                 LESSON_URL + "missing.js", LESSON_URL + "/study.js", LESSON_URL + "%2e%2e/study.js")) {
+            assert lessonDocument(new Uri(url)).status == 404 : url;
             WebResourceResponse result = lessonAsset(new Uri(url));
             assert result.status == 404 && result.stream == null : url;
         }
@@ -145,7 +150,12 @@ class BridgeFixture {
             assert clip(key).isEmpty();
         try (InputStream input = open("index.html")) {
             String html = new String(input.readAllBytes(), StandardCharsets.UTF_8);
-            String page = offlinePage(html);
+            WebResourceResponse frame = lessonDocument(new Uri(LESSON_URL));
+            assert frame.status == 200 && "text/html".equals(frame.type);
+            assert lessonDocument(new Uri(LESSON_URL + "?extra")).status == 404;
+            String page = new String(frame.stream.readAllBytes(), StandardCharsets.UTF_8);
+            assert page.contains("Content-Security-Policy") && page.contains("study.js");
+            assert lessonAsset(new Uri(LESSON_URL)).status == 404;
             assert !page.equals(offlinePage(html));
             print("index.html", "text/html; charset=utf-8", page.getBytes(StandardCharsets.UTF_8));
         }

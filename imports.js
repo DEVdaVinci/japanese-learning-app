@@ -348,15 +348,29 @@
 
   let current = null
   let pendingPhoto = null
-  const discardReply = () => {}
+  // Android sends exactly one untagged response. A cancelled request keeps
+  // its place until that response arrives, without holding the editor open.
+  const photos = window.StudyPhotoBridge = Object.freeze({
+    get available() { return typeof window.StudyPhoto?.pick === 'function' },
+    request(owner, receive) {
+      if (!this.available) throw Error('Photo recognition is unavailable. Paste or type the text instead.')
+      if (pendingPhoto) throw Error('Wait for the previous photo to finish.')
+      pendingPhoto = {owner, receive}
+      try { window.StudyPhoto.pick() }
+      catch { window.photoResult('', 'Could not open the photo picker.') }
+    },
+    cancel(owner) {
+      if (pendingPhoto?.owner === owner) pendingPhoto = {}
+    }
+  })
 
   window.photoResult = (text, error) => {
-    const finish = pendingPhoto
+    const finish = pendingPhoto?.receive
     pendingPhoto = null
     if (finish) finish(text, error)
   }
 
-  function open({lists, onSave, data, save}) {
+  function open({lists, onSave, data, save, initialText}) {
     if (current?.open) {
       current.focus()
       return current
@@ -554,11 +568,9 @@
       get('clear').hidden = !lines.length
       get('legacy').hidden = !!tracking && !lines.length
     }
-    // Android returns one untagged response. Keep the bridge busy until that
-    // response arrives, but release the old dialog and any abandoned draft.
     function abandonPhoto() {
-      if (!pendingPhoto || method !== 'photo') return
-      pendingPhoto = discardReply
+      if (method !== 'photo') return
+      photos.cancel(dialog)
       status.textContent = ''
     }
     function cleanup() {
@@ -600,7 +612,7 @@
       else if (!sourceMethod) sourceMethod = 'paste'
       else if (event.inputType === 'insertFromPaste' && sourceMethod !== 'paste') sourceMethod = 'mixed'
     }
-    const photoAvailable = typeof window.StudyPhoto?.pick === 'function'
+    const photoAvailable = photos.available
     get('pick').disabled = !photoAvailable
     get('device').textContent = photoAvailable ? 'Check the recognized text before adding it.'
       : 'Photo recognition is available in the Android app. You can paste recognized text below.'
@@ -819,15 +831,9 @@
       start()
       sourceError.textContent = ''
       error.textContent = ''
-      if (pendingPhoto) {
-        sourceError.textContent = 'Wait for the previous photo to finish.'
-        return
-      }
-      // A fallback list includes the time spent waiting, even if recognition fails.
-      origins.add('photo')
       status.textContent = 'Waiting for the photo…'
-      pendingPhoto = (text, problem) => {
-        if (current !== dialog) return
+      function receive(text, problem) {
+        if (current !== dialog || !dialog.open) return
         status.textContent = ''
         if (problem || typeof text !== 'string' || !text.trim()) {
           sourceError.textContent = String(problem || 'No text recognized. Try a clearer photo.')
@@ -836,8 +842,14 @@
         sourceError.textContent = ''
         try { append(text, 'photo') } catch (e) { sourceError.textContent = e.message }
       }
-      try { window.StudyPhoto.pick() }
-      catch { window.photoResult('', 'Could not open the photo picker.') }
+      try {
+        photos.request(dialog, receive)
+        // Keep the waiting time in a fallback list, even if recognition fails.
+        origins.add('photo')
+      } catch (e) {
+        status.textContent = ''
+        sourceError.textContent = e.message
+      }
     }
     get('save').onclick = async () => {
       if (busy) return
@@ -894,6 +906,11 @@
     draw()
     document.body.append(dialog)
     dialog.showModal()
+    if (typeof initialText === 'string' && initialText.trim()) {
+      choose('paste')
+      try { append(initialText, 'paste') }
+      catch (e) { sourceError.textContent = e.message }
+    }
     return dialog
   }
 

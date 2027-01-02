@@ -33,6 +33,59 @@ const practice = [
 ]
 const file = await backup(local, practice)
 const json = value => JSON.parse(JSON.stringify(value))
+const pageOne = {id:'ref_1',unit:'hira/0',label:'Synthetic private label',text:'手書きのメモ\n</textarea><img src=x> Private synthetic note'}
+const pageTwo = {id:'ref-2',unit:'retired-unit/89',label:'Archived reference',text:'Synthetic second page'}
+
+test('private reference pages round-trip in full backups only, including removed units', async () => {
+  const profile = pausedFeedback()
+  profile.course.bookPages = [pageTwo,pageOne]
+  const saved = await parse(await backup(profile, practice))
+  assert.deepEqual(json(saved.local.course.bookPages),profile.course.bookPages)
+  const fresh = await preview({local:profile,stored:{practice}},await backup(profile,practice))
+  assert.equal(fresh.same,true)
+  profile.course.bookPages[0] = {...pageTwo,text:'Revised note'}
+  assert.equal((await preview({local:profile,stored:{practice}},await backup(saved.local,practice))).same,false)
+
+  // Exercise the production projections before encryption or export.
+  const env = {window:{},TextEncoder,TextDecoder,atob,btoa,structuredClone}
+  const handoff = readFileSync(new URL('./handoff.js', import.meta.url), 'utf8')
+  const research = readFileSync(new URL('./research.js', import.meta.url), 'utf8')
+  vm.runInNewContext(handoff.replace('window.Handoff =', 'window.select = select; window.Handoff ='), env)
+  vm.runInNewContext(research.replace('window.Research =', 'window.summary = summary; window.Research ='), env)
+  const incoming = saved.local
+  const without = structuredClone(incoming)
+  delete without.course.bookPages
+  for (const projection of [
+    data => env.window.select(data,saved.practice,['completed','attempts','practice']),
+    data => env.window.summary(data,saved.practice,['activity','context','reflection','experiment'])
+  ]) assert.deepEqual(json(projection(incoming)),json(projection(without)))
+})
+
+test('page format, unique IDs and text limits apply at boot, export and verified import', async () => {
+  const profile = pages => ({...local,course:{...local.course,bookPages:pages}})
+  const maximum = {id:'x'.repeat(64),unit:'a'.repeat(80)+'/123456',label:'名'.repeat(120),text:'日'.repeat(12000)}
+  const collection = [maximum, ...Array.from({length:119},(_,i)=>({...pageOne,id:'note_'+i,label:'Page '+i}))]
+  window.Recovery.checkStartup(profile([pageOne,{...pageTwo,label:pageOne.label}]),practice)
+  window.Recovery.checkStartup(profile(collection),practice)
+  const saved = await parse(await backup(profile(collection),practice))
+  assert.deepEqual(json(saved.local.course.bookPages),collection)
+  for (const pages of [null,{},[null],[pageOne,{...pageTwo,id:pageOne.id}],
+    [pageOne,{...pageOne,id:pageTwo.id,label:' '+pageOne.label+' '}],[...collection,pageTwo],
+    ...[{id:''},{id:'a/b'},{id:'x'.repeat(65)},{id:7},{unit:'section'},
+      {unit:'a'.repeat(81)+'/3'},{unit:'unit/0000000'},{unit:null},
+      {label:'a\nb'},{label:'a\rb'},{label:'a\0b'},{label:' '},{label:'名'.repeat(121)},
+      {text:' '},{text:[]},{text:'a\0b'},{text:'日'.repeat(12001)},{image:'private'},
+      {id:undefined}].map(change=>[{...pageOne,...change}])]) {
+    const candidate = profile(pages)
+    assert.throws(()=>window.Recovery.checkStartup(candidate,practice),/incomplete/)
+    await assert.rejects(backup(candidate,practice),/invalid/)
+    const payload = JSON.parse(file)
+    delete payload.sha256
+    payload.local.course.bookPages = pages
+    payload.sha256 = createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+    await assert.rejects(parse(JSON.stringify(payload)),/invalid/)
+  }
+})
 
 test('startup distinguishes a new database from missing or malformed study history', () => {
   const {checkStartup} = window.Recovery
@@ -209,7 +262,9 @@ test('incomplete, damaged, incompatible and malformed rechecksummed files fail c
 
 const browserOptions = {skip: !process.env.CHROME && 'Set CHROME and PLAYWRIGHT_CORE for the browser test'}
 test('offline overlay, interrupted transfers, concurrency, rollback and idempotence', browserOptions, async t => {
-  const file = await backup(pausedFeedback(), practice)
+  const incoming = pausedFeedback()
+  incoming.course.bookPages = [pageOne,pageTwo]
+  const file = await backup(incoming, practice)
   const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core')
   const browser = await chromium.launch({headless: true, executablePath: process.env.CHROME})
   t.after(() => browser.close())
@@ -292,17 +347,20 @@ test('offline overlay, interrupted transfers, concurrency, rollback and idempote
   await page.keyboard.press('Escape')
   await panel.waitFor({state: 'detached'})
   // Create a real paused app session in this otherwise empty test database.
-  await page.evaluate(async () => {
+  await page.evaluate(async course => {
     db.transaction('state', 'readwrite').objectStore('state').put(42, 'unrelated')
+    data.course = course
     start()
     finishCard()
     data.run.practice.answer = 'partial'
     pauseRun('Paused')
     await save()
-  })
+  }, {...local.course, bookPages:[{...pageOne, text:'This profile has a different draft.'}]})
   const before = await stored()
   await open()
+  await text(/full text of saved private reference pages/)
   await click('export')
+  await text(/full text of saved private reference pages/)
   const exported = await panel.locator('textarea').inputValue()
   assert.deepEqual(json((await parse(exported)).local), json(before.local))
   await click('home')
@@ -311,6 +369,10 @@ test('offline overlay, interrupted transfers, concurrency, rollback and idempote
   assert.deepEqual(await stored(), before)
   await upload(file)
   await text('Compare profiles')
+  const counts = () => panel.getByRole('row',{name:/Private reference pages/}).locator('td').allTextContents()
+  assert.deepEqual(await counts(),['1','2'])
+  assert.doesNotMatch(await panel.innerText(),/Synthetic private label|synthetic note|different draft/)
+  assert.equal(await panel.locator('img').count(),0)
   assert(await button('restore').isDisabled())
   assert(await panel.evaluate(d => d.scrollWidth <= d.clientWidth + 1))
   const staged = await stored()
@@ -355,6 +417,7 @@ test('offline overlay, interrupted transfers, concurrency, rollback and idempote
   await text('Compare profiles')
   const after = await commit(changed.local.revision + 1)
   assert.equal(after.local.lists[0].name, 'Synthetic')
+  assert.deepEqual(after.local.course.bookPages,[pageOne,pageTwo])
   assert(await page.evaluate(() => {
     const {session, assessment, events} = data.course
     return session.grade === events[2] && session.grade === session.results[0] &&
@@ -380,6 +443,7 @@ test('offline overlay, interrupted transfers, concurrency, rollback and idempote
   assert.equal((await stored()).local.prefs.goal, 7)
   await click('previous')
   await text('Compare profiles')
+  assert.deepEqual(await counts(),['2','1'])
   const reverted = await commit(after.local.revision + 2)
   assert.deepEqual(reverted.local, {...changed.local, revision: after.local.revision + 2})
   assert.deepEqual(reverted.practice, changed.practice)

@@ -1,6 +1,6 @@
 // Set CHROME and PLAYWRIGHT_CORE as for browser-check.cjs. PREVIOUS_WEB_ZIP
-// points to a 0.5.1 or 0.5.2 web archive. PREVIOUS_WEB_ZIP_051 optionally
-// adds a second 0.5.1 run. Python reads assets without unpacking to disk.
+// points to the 0.5.3 web archive. PREVIOUS_WEB_ZIP_051 and PREVIOUS_WEB_ZIP_052
+// add 0.5.1 and 0.5.2 runs. Python reads assets without unpacking to disk.
 const assert = require('node:assert/strict')
 const {test} = require('node:test')
 const {execFileSync} = require('node:child_process')
@@ -8,11 +8,14 @@ const path = require('node:path')
 const {readFileSync,statSync} = require('node:fs')
 
 const configured = process.env.PREVIOUS_WEB_ZIP
-const archives = [configured || path.resolve(__dirname,'../Japanese-study-0.5.1/Japanese-study-0.5.1-web.zip'),
-  process.env.PREVIOUS_WEB_ZIP_051].filter(Boolean).map(file=>path.resolve(file))
-if (archives.some(file=>!statSync(file,{throwIfNoEntry:false})?.isFile())) {
-  const message = 'prior package required: set PREVIOUS_WEB_ZIP to a 0.5.1 or 0.5.2 web ZIP'
-  if (configured || process.env.PREVIOUS_WEB_ZIP_051) { console.error(message); process.exitCode=1 }
+const archives = [
+  ['0.5.3', configured || path.resolve(__dirname,'../Japanese-study-0.5.3/Japanese-study-0.5.3-web.zip')],
+  ['0.5.1', process.env.PREVIOUS_WEB_ZIP_051],
+  ['0.5.2', process.env.PREVIOUS_WEB_ZIP_052]
+].filter(([,file])=>file)
+if (archives.some(([,file])=>!statSync(file,{throwIfNoEntry:false})?.isFile())) {
+  const message = 'prior package required: set PREVIOUS_WEB_ZIP to the 0.5.3 web ZIP'
+  if (configured || archives.length>1) { console.error(message); process.exitCode=1 }
   else test.skip(message, () => {})
   return
 }
@@ -39,11 +42,14 @@ async function snapshot(page) {
   })
 }
 
-for (const [archiveIndex, archive] of archives.entries()) {
+const candidateHTML = readFileSync(path.join(__dirname,'index.html'),'utf8')
+const candidateVersion = candidateHTML.match(/<meta name="course-version" content="([\d.]+)">/)?.[1]
+assert.equal(candidateVersion,readFileSync(path.join(__dirname,'VERSION'),'utf8').trim())
+const moduleFiles = text => [...text.matchAll(/<script src="([^"]+\.js)"/g)].map(match=>match[1]).sort()
+for (const [expected, archive] of archives) {
 const previous = loadArchive(archive)
-const version = previous['index.html']?.match(/Japanese Learning App · (0\.5\.[12])/)?.[1]
-assert.ok(version, 'Expected a 0.5.1 or 0.5.2 archive: '+archive)
-if (archiveIndex === 1) assert.equal(version,'0.5.1','PREVIOUS_WEB_ZIP_051 must be 0.5.1')
+const version = previous['index.html']?.match(/Japanese Learning App · (0\.5\.[123])/)?.[1]
+assert.equal(version,expected,'Check previous release archive for '+expected)
 test(version+' web release to same-origin candidate retains a saved grade, annotations and one copy of every contact',async t => {
   const browser = await chromium.launch({headless:true,executablePath:process.env.CHROME})
   t.after(() => browser.close())
@@ -117,10 +123,9 @@ test(version+' web release to same-origin candidate retains a saved grade, annot
   await open(oldTab)
   candidate = true
   await page.reload()
-  await page.waitForFunction(()=>ready && window.Packs?.version==='0.5.3')
-  assert(scripts[0].has('study.js') && scripts[1].has('study.js'))
-  assert.equal(scripts[0].has('document-save.js'),version === '0.5.2')
-  assert(scripts[1].has('document-save.js'))
+  await page.waitForFunction(target=>ready && window.Packs?.version===target,candidateVersion)
+  assert.deepEqual([...scripts[0]].sort(),moduleFiles(previous['index.html']))
+  assert.deepEqual([...scripts[1]].sort(),moduleFiles(candidateHTML))
   assert.deepEqual(await snapshot(page),before)
   await action('course')
   await page.locator('[data-path=next]').waitFor()

@@ -8,7 +8,7 @@ Choose a device keyboard, built-in keyboard, rōmaji conversion or recognition i
 
 In **Session**, starting an activity reserves its planned minutes immediately. If you stop early, adjust **Reserved today** under **Limits, priority & reserved time**. Reservations reset at local midnight. **Pin daily** keeps a recurring choice. Switching from manual planning back to guided planning clears unpinned edits for today.
 
-## Offline study in 0.5.3
+## Offline study in 0.5.4
 
 On the web, open the app over HTTPS or localhost while connected. In the course, choose **Tools → Offline downloads**. If your browser offers **Install app**, use it here or choose **Add to Home Screen** in the browser menu. To prepare for offline study, choose a pack.
 
@@ -150,3 +150,25 @@ Strict checking applies to the course. For the original vocabulary routine, choo
 - If photo recognition is unavailable, use Android or paste recognized text. If a spreadsheet fails, export a smaller unencrypted CSV with values rather than formulas.
 - If recording fails, check microphone permission and whether the browser supports recording. Storage limits and retention rules can also prevent or remove saved takes.
 - If an Android text transfer fails, check that the complete text was copied. Use a file if the clipboard truncates long text. Keep pairing keys and private backup text out of shared clipboards.
+
+## Connect your textbook to a lesson
+
+1. Open a course section such as Lesson 2.4. In **My textbook**, expand the third-edition reference if available. Choose **Add textbook page**. Use material you have permission to keep.
+2. Give it a useful label such as “My edition · workbook p. 28 · II”. For a photo, take a clear picture with the device camera first. Keep one page or column in frame. Use **Preview a local JPG or PNG** for a temporary view of an image up to 8 MiB. The web version accepts pasted or typed text. It does not run Japanese image recognition.
+3. In the Android OCR build, **Read Japanese from photo** opens a separate image picker. Select the same photo again if you also opened a preview. Check the result against the book. Correct mixed columns, furigana, punctuation, long vowels and small kana. Recognition adds text to the draft. Avoid reading the same page twice by mistake.
+4. Press **Save page** when the text is accurate. Use **Manage textbook pages** to edit or delete it. **Tools → My textbook pages** lists sections with saved material. Open the section and recall the answer before expanding the page label to check yourself. Each profile holds up to 120 pages. Labels have a 120-character limit and each text entry can hold 12,000 characters.
+5. For vocabulary, expand a page, choose **Review as vocabulary**, then confirm the copy. Edit it down to pairs such as `ねこ,cat`, one per line. Choose **Add to preview**, check the columns, edit the words and save a named list. The original page stays separate. Deleting it leaves confirmed vocabulary lists intact.
+
+Images stay temporary in the app. Your original file or camera roll is unchanged. A full private profile backup contains the saved text and labels. Progress handoff and research summaries exclude them. Confirmed vocabulary becomes ordinary study material and can travel if you share word practice. Older backups may still contain pages you later remove. Use a private device or separate browser profile.
+
+## When an answer seems wrong
+
+In the course, open **Preferences → Disputed grades by skill**. **Evidence first** is the default. **My judgment** lets you record your personal view when ratings are enabled. **Reviewed key** lets you confirm your interpretation after comparing the reference. Settings apply to future flags.
+
+Use **Flag this grade** after answering. Open **Results → Disputed grades** to compare the response, original grade, personal interpretation and available next steps. If offered, choose **Start independent recheck** after finishing the current activity. A new prompt can provide new evidence. Your own judgment cannot supply a verified result. A recheck might be unavailable if all appropriate prompts have been used.
+
+## Listening conditions and follow-ups
+
+When saving a personal MP3, **Include my own listening labels when saving** lets you enter a speaker alias, accent and speaking style. Leave unknown details blank. Use nonidentifying names. Filter personal clips to practise a particular condition. Playback starts at 1× and 0.75× describe exposure. They do not establish comprehension or a speaker’s identity.
+
+When new seven-day follow-ups appear, try them before regular review. **Results → Seven-day follow-up** shows each chapter's first attempts with an expandable breakdown of delay and practice effort. The delay uses recorded app interactions. Checking your own notes or seeing the material elsewhere can influence recall. Keep that in mind when reading the results.

@@ -112,6 +112,20 @@ class MainActivity {
     int reads, promptsToOpen;
     String providerType="audio/mpeg";
     boolean providerUnavailable;
+    byte[] previewBytes;
+    int previewReads, previewClosed;
+    boolean previewFailure;
+    InputStream openInputStream(Uri uri) throws IOException {
+        previewReads++;
+        if (previewFailure) throw new IOException("synthetic read error");
+        if (previewBytes==null) return null;
+        return new ByteArrayInputStream(previewBytes) {
+            public void close() {
+                assert pos<=8*1024*1024+1;
+                previewClosed++;
+            }
+        };
+    }
     String getType(Uri uri) {
         reads++;
         if (providerUnavailable) throw new SecurityException("provider unavailable");
@@ -121,7 +135,8 @@ class MainActivity {
         if (code==PICK_DOCUMENT) {
             assert picker.local && picker.flags==Intent.FLAG_GRANT_READ_URI_PERMISSION;
             assert "audio/mpeg".equals(picker.type) ||
-                "*/*".equals(picker.type) && Arrays.equals(picker.types,new String[]{"audio/mpeg"});
+                "*/*".equals(picker.type) && (Arrays.equals(picker.types,new String[]{"audio/mpeg"}) ||
+                    Arrays.equals(picker.types,new String[]{"image/jpeg","image/png"}));
             promptsToOpen++;
             return;
         }
@@ -214,6 +229,75 @@ class MainActivity {
         grant=0;
         exports.shutdown();
     }
+    void verifyPreview() throws Exception {
+        String[] preview={"image/jpeg","image/png"};
+        WebChromeClient.FileChooserParams page=new WebChromeClient.FileChooserParams("image/jpeg,image/png");
+        assert Arrays.equals(documentTypes(page),preview);
+        assert Arrays.equals(documentTypes(new WebChromeClient.FileChooserParams("image/png","image/jpeg")),preview);
+        for (String request : List.of("image/*","image/jpeg",".png","image/png,image/heic",
+                "image/jpeg,image/png,.json",".mp3,image/png","text/plain,image/png",
+                "image/jpeg,image/png,", "image/jpeg,image/jpeg", "image/jpeg,image/png,image/*"))
+            assert documentTypes(new WebChromeClient.FileChooserParams(request))==null : request;
+        page.capture=true;
+        assert documentTypes(page)==null;
+        page.capture=false;
+        page.mode=1;
+        assert documentTypes(page)==null;
+        page.mode=0;
+        Intent result=new Intent("open");
+        result.flags=Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        BlockingQueue<Optional<Uri[]>> received=new LinkedBlockingQueue<>();
+        ValueCallback<Uri[]> callback=uris->received.add(Optional.ofNullable(uris));
+        int queried=reads;
+        assert picker.onShowFileChooser(picker,callback,page);
+        selectionResult(PICK_DOCUMENT,0,result);
+        assert received.remove().isEmpty() && reads==queried && previewReads==0;
+        for (String type : Arrays.asList(null,"image/*","image/webp","image/svg+xml","image/heic",
+                "application/octet-stream","text/html")) {
+            providerType=type;
+            assert selectedDocument(result,preview)==null;
+        }
+        providerType="image/png";
+        grant=-1;
+        assert selectedDocument(result,preview)==null;
+        grant=0;
+        result.uri.scheme="file";
+        assert selectedDocument(result,preview)==null;
+        result.uri.scheme="https";
+        assert selectedDocument(result,preview)==null;
+        result.uri.scheme="content";
+        result.multi=true;
+        assert selectedDocument(result,preview)==null;
+        result.multi=false;
+        document=false;
+        assert selectedDocument(result,preview)==null;
+        document=true;
+        assert previewReads==0;
+        assert selectedDocument(result,preview)==null;
+        previewFailure=true;
+        assert selectedDocument(result,preview)==null;
+        previewFailure=false;
+        byte[] png={(byte)137,80,78,71,13,10,26,10};
+        byte[] jpeg={(byte)255,(byte)216,(byte)255,(byte)224,0,16,74,70};
+        for (byte[] header : List.of(png,jpeg)) {
+            providerType=header==png ? "image/jpeg" : "image/png";
+            previewBytes=header;
+            assert selectedDocument(result,preview)==null;
+            providerType=header==png ? "image/png" : "image/jpeg";
+            for (int length : new int[]{0,7,8*1024*1024,8*1024*1024+64}) {
+                previewBytes=Arrays.copyOf(header,length);
+                assert picker.onShowFileChooser(picker,callback,page);
+                selectionResult(PICK_DOCUMENT,RESULT_OK,result);
+                Optional<Uri[]> response=received.poll(3,TimeUnit.SECONDS);
+                assert response!=null;
+                if (length==8*1024*1024) {
+                    assert response.get().length==1 && response.get()[0]==result.uri;
+                } else assert response.isEmpty();
+            }
+        }
+        assert previewClosed==10;
+        previewBytes=null;
+    }
     void verifyPhotos() throws Exception {
         Intent result=new Intent("open");
         result.flags=Intent.FLAG_GRANT_READ_URI_PERMISSION;
@@ -252,6 +336,7 @@ class MainActivity {
     }
     void verify() throws Exception {
         verifyPicker();
+        verifyPreview();
         verifyPhotos();
         StudyDocuments bridge=new StudyDocuments();
         String id="1234567890abcdef1234567890abcdef", json="application/json", name="study-summary.json";

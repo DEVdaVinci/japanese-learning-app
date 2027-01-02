@@ -105,7 +105,9 @@
   }
   function home(){
     const s=state(),dueCount=due().length,next=nextUnit(),readyFor=readiness()
-    const recommend=dueCount?'A delayed review is ready. Recall it before seeing the lesson again.':
+    const fresh=window.Followup?.due(s,questions()).length||0
+    const recommend=fresh?'Try a new seven-day check before reviewing the topic.':
+      dueCount?'A delayed review is ready. Recall it before seeing the lesson again.':
       next?next.pack.title+' · '+next.unit.title:'Choose a fresh challenge or return to an earlier activity.'
     const grouped=packs().map((p,i)=>{
       const done=p.units.filter((u,n)=>s.completed.includes(unitKey(p,n))).length
@@ -115,7 +117,7 @@
     }).join('')
     return heading('Learning path','Japanese course')+card(`<div class="kicker">Recommended next</div><h2>${esc(recommend)}</h2>
       <p>${s.settings.order==='book'?'Hiragana with Lesson 1 · Katakana with Lesson 2':'Both scripts first'} · You can open any section below.</p>
-      <div class="actions">${dueCount?act('due','Review '+dueCount+' checks','primary'):''}${next?act('recommended/'+next.i+'/'+next.n,'Start learning',dueCount?'secondary':'primary'):''}
+      <div class="actions">${fresh?act('followup','New follow-ups · '+fresh,'primary'):''}${dueCount?act('due','Review '+dueCount+' checks',fresh?'secondary':'primary'):''}${next?act('recommended/'+next.i+'/'+next.n,'Start learning',dueCount||fresh?'secondary':'primary'):''}
       ${act('assess','Check my level')}${act('timetable','Plan a session')}</div>`)+
       (s.assessment?card('Paused skill check · '+act('resumeCheck','Continue assessment')):'')+
       (window.Guidance?.view({data,log,units:listUnits(),questions:questions(),readiness:readiness()})||'')+
@@ -136,12 +138,55 @@
           <span>${esc(u.title)}<small>${status} · ${count} verified correct of ${u.questions.length} prompts</small></span>→</button>`
       }).join(''))
   }
+  // GENKI I, third edition. Only locators verified in the publisher's
+  // syllabus, guide and errata are shown. See GENKI-REFERENCES.md.
+  function companion(item){
+    const chapter=item.pack.id
+    const lesson=/^lesson-([123])$/.exec(chapter)?.[1]
+    const common={
+      hira:'Lesson 1 · Workbook charts pp. 11–12 and handwriting pp. 121–127.',
+      kata:'Lesson 2 · Workbook charts pp. 23–24 and handwriting pp. 128–132.',
+      'lesson-1':'Vocabulary pp. 39–40 · tracks K01-07 and K01-08. Textbook practice I-C p. 47 and III-A p. 50.',
+      'lesson-2':'Textbook p. 65 · number pronunciation. Practice VIII-B p. 76.',
+      'lesson-3':'Textbook practice IV-B p. 97 and IV-D p. 98.',
+      kanji:'Lesson 3 · Reading and Writing, daily activities.'
+    }[chapter]
+    if(!common)return ''
+    const exact={
+      'lesson-1/2':'Workbook p. 18, exercise I, item 3.',
+      'lesson-2/3':'Workbook p. 28, exercise II.',
+      'lesson-2/6':'Workbook p. 31, exercise C, item 1.',
+      'lesson-3/0':'Textbook p. 87.',
+      'lesson-3/1':'Textbook p. 88.',
+      'lesson-3/2':'Textbook p. 88.'
+    }[item.key]
+    return '<details><summary>GENKI I · third edition'+(lesson?' · Lesson '+lesson+', Grammar '+(item.n+1):'')+
+      '</summary>'+(exact?'<p>'+exact+'</p>':'')+'<p>In this lesson · '+common+'</p>'+
+      '<small>Selected publisher references. Printing corrections may apply. The app uses its own examples.</small></details>'
+  }
+  function bookIndex(){
+    const pages=state().bookPages||[]
+    const units=listUnits()
+    const links=units.map(u=>{
+      const count=pages.filter(p=>p.unit===u.key).length
+      return count?act('unit/'+u.i+'/'+u.n,u.pack.title+' · '+u.unit.title+' ('+count+')'):''
+    }).join('')
+    return heading('Private references','My textbook pages')+
+      card('<p>Open a section to read or edit your saved pages. To add a page, open its section and choose Add textbook page.</p>'+
+      (links?'<div class="actions">'+links+'</div>':'<p>No pages attached to this course yet.</p>')+
+      act('path','Browse course')+act('tools','Back to tools'))
+  }
   function overview(item){
     const u=item.unit
+    const pages=(state().bookPages||[]).filter(p=>p.unit===item.key)
     return heading(item.pack.title,u.title)+card(`<p>${esc(u.explain)}</p>
       <div class="chart"><strong lang="ja">${esc(u.example)}</strong><span>${esc(u.meaning)}</span></div>
       <div class="actions">${act('playExample','Listen to example')}${act('start','Practise','primary')}${act('testout','Test out')}</div>
       <p id="soundNote" role="status"></p><small>Practice includes this example. Test-out uses a fresh prompt where available. Any help is recorded separately.</small>`)+
+      card('<h2>My textbook</h2><p>Add a page photo or notes for this section. Only the text you confirm is saved. Your references do not change the course answer key.</p>'+
+        companion(item)+act('textbook',pages.length?'Manage textbook pages ('+pages.length+')':'Add textbook page')+
+        pages.map(p=>'<details class="book-reference"><summary>'+esc(p.label)+'</summary><div dir="auto">'+esc(p.text)+'</div>'+
+          act('bookWords/'+p.id,'Review as vocabulary')+'</details>').join(''))+
       card('<div class="actions">'+act('pin','Start my path here')+act('skipUnit','Skip this section')+act('pack/'+item.i,'← Lesson')+'</div>')
   }
   function assessment(){
@@ -171,7 +216,8 @@
       choose('source','Example audio',{native:'Recording first',device:'Device first',clips:'Clips only'})+
       choose('listen','Listening checks',{all:'Local speech',recorded:'Clip required'})+
       '<p>Device first prefers a local Japanese voice. Clips only and Clip required use the original recordings when available. Local speech also allows downloaded synthetic examples and speech from your device.</p>'+
-      '<p>These settings apply to future attempts. Original experiment results are preserved.</p>')
+      '<p>These settings apply to future attempts. Original experiment results are preserved.</p>')+
+      (window.Disputes?.controls(state(),questions())||'')
   }
   function report(){
     const s=state(),events=s.events
@@ -195,6 +241,7 @@
       '<p>'+due().length+' checks due. An unanswered follow-up leaves retention unknown.</p>'+act('due','Review due items'))+
       card('<h2>Kana coverage</h2>'+readiness().stats.map(t=>'<details><summary>'+t.title+' · '+t.answers.length+' of '+t.group.length+' checked</summary>'+
         t.group.map(q=>{const item=seen.get(q.key);return esc(q.audio||q.answers[0])+' · '+(!item?'untested':item.verdict!=='correct'?'review':item.delayed?'verified later':'correct once')}).join('　')+'</details>').join(''))+
+      (window.Disputes?.report(s,questions())||'')+
       (window.Followup?.view(s,questions())||'')+
       card('<h2>Recent activity</h2>'+events.slice(-35).reverse().map(e=>activityDetail(e,bank)).join(''))
   }
@@ -225,7 +272,7 @@
   function view(){
     const s=state()
     const buttons={path:'Course',assess:'Placement',timetable:'Session',report:'Results',tools:'Tools',options:'Preferences'}
-    const pages={path:home,pack:packView,assess:assessment,options,report,overview:()=>overview(currentUnit()),
+    const pages={path:home,bookIndex,pack:packView,assess:assessment,options,report,overview:()=>overview(currentUnit()),
       session:task,summary:summaryView,timetable:()=>window.Budget?.view(data,activities())||'Planner unavailable.',tools:toolsView}
     if(s.session&&tab==='path')tab='session'
     if(tab==='session'&&!s.session)tab='path'
@@ -236,7 +283,7 @@
   }
   function toolsView(){
     return heading('This device','Study tools')+
-      card('<h2>Personal material</h2><p>Preview your entries and choose what to save. Study imported vocabulary in the library.</p><div class="actions">'+act('import','Import material','primary')+act('outcomes','Import times')+act('voice','Recordings')+act('packs','Offline downloads')+'</div>')+
+      card('<h2>Personal material</h2><p>Preview your entries and choose what to save. Study imported vocabulary in the library.</p><div class="actions">'+act('import','Import material','primary')+act('bookIndex','My textbook pages')+act('outcomes','Import times')+act('voice','Recordings')+act('packs','Offline downloads')+'</div>')+
       card('<h2>Progress and recovery</h2><p>Preview a backup before switching profiles. Research summaries are separate from personal backups.</p><div class="actions">'+act('recovery','Back up or transfer')+act('handoff','Device continuity')+act('research','Research and privacy')+act('abilities','Word skills')+act('workshop','Use words in context')+act('listening','Listening lab')+'</div>')+
       card('<h2>About this course</h2><p>Use these activities independently or alongside GENKI I, third edition. Course references are optional. All graded checks are tied to the specific skill and prompt. Voice practice can be completed without an account or saved audio.</p>'+act('options','Course preferences')+act('guidance','Progression settings'))
   }
@@ -372,6 +419,7 @@
         ${info.selfChecked?'<p>Personal rating · '+esc(info.rating)+'</p>':''}
         ${info.input?'<p>Your response · '+esc(info.input)+'</p>':''}
         ${state().settings.feedback===false?'<details><summary>Show explanation and reference</summary>':''}
+        ${info.original?window.Disputes?.panel(info,state())||'':''}
         <small>Reference</small><strong>${esc(q.answers.join(' / '))}</strong>
         <p>${esc(info.reason)} ${esc(q.feedback)}</p><small>${esc(info.rationale||'')}</small>
         ${state().settings.feedback===false?'</details>':''}</div>
@@ -467,6 +515,7 @@
     }
     window.Followup?.collect(profile,item,q,questions())
     profile.events.push(item)
+    window.Disputes?.observe(profile,item,q)
     s.results.push(item)
     if(s.kind==='Placement')window.Placement?.adjust(data,s,item,questions())
     s.active=0
@@ -531,6 +580,11 @@
     if(['path','assess','timetable','report','tools','options'].includes(key))tab=key
     else if(key==='pack'){which=+id;tab='pack'}
     else if(key==='unit'||key==='recommended')openSection(+id,+idx)
+    else if(key==='bookIndex')tab='bookIndex'
+    else if(key==='textbook'&&unit){
+      Textbook.open({data,unit:unit.key,title:unit.pack.title+' · '+unit.unit.title,save,refresh:update})
+      return false
+    }
     else if(key==='reviewPrompt'){
       const pack=packs()[+id]
       const target=pack&&items.find(x=>x.key===pack.id+'/'+idx+'/'+action.split('/')[3])
@@ -605,19 +659,18 @@
       const getEvent=()=>run.assisted||q.assisted?'assisted':run.kind==='Lesson'?'lesson':'check'
       Voice.open({prompt:q.prompt,example:q.answers[0],skill:q.skill,event:getEvent(),getEvent,play:()=>sound(q.answers[0]),onPractice:()=>{if(current()===q){run.assisted=true;save()}}})
       return false
+    }else if(action.startsWith('dispute/')){
+      const result=window.Disputes?.action(s,action,items)
+      if(!result?.handled)return false
+      message=result.message||''
+      if(result.queue?.length)begin(result.queue,'Independent recheck')
     }else if(key==='dispute'){
       const e=run.grade
-      e.original=e.verdict
-      e.originalReason=e.reason
-      e.originalRationale=e.rationale
-      e.originalDue=e.due
-      e.disputedAt=Date.now()
-      e.verdict='unverified'
-      e.verified=false
-      e.close=false
-      e.due=null
-      e.reason='Flagged. Another independent check is needed.'
-      e.rationale=''
+      if(!e?.verified)return false
+      if(window.Disputes)Disputes.flag(e,s)
+      else Object.assign(e,{original:e.verdict,originalReason:e.reason,originalRationale:e.rationale,
+        originalDue:e.due,disputedAt:Date.now(),verdict:'unverified',verified:false,close:false,
+        due:null,reason:'Flagged. Another independent check is needed.',rationale:''})
       const index=s.events.findLastIndex(x=>x.key===e.key&&x.at===e.at&&x.startedAt===e.startedAt&&x.input===e.input)
       if(index<0)throw Error('This grade is missing from the activity history.')
       s.events[index]=e
@@ -628,9 +681,16 @@
       run.grade.selfChecked=true
       run.grade.rating=confirm('Does your answer meet the aim of this exercise? OK for yes, Cancel for unsure.')?'yes':'unsure'
       run.grade.ratedAt=Date.now()
+      window.Disputes?.rating(run.grade)
       message='Personal rating saved separately.'
-    }else if(key==='import'){
-      Imports.open({data,save,lists:data.lists,onSave:async({name,words})=>{
+    }else if(key==='import'||key==='bookWords'){
+      let initialText
+      if(key==='bookWords'){
+        const page=s.bookPages?.find(p=>p.id===id&&p.unit===unit?.key)
+        if(!page||!confirm('Copy this text to the vocabulary editor? Keep only Japanese and meaning pairs. Words you confirm become separate library entries and can travel with word practice.'))return false
+        initialText=page.text
+      }
+      Imports.open({data,save,initialText,lists:data.lists,onSave:async({name,words})=>{
         if(!words.length||!name.trim()||data.lists.some(x=>norm(x.name)===norm(name)))throw Error('Use a new name and include at least one word.')
         data.selected=data.lists.push({name,words})-1
         data.count=words.length
@@ -708,7 +768,10 @@
   app.addEventListener('change',e=>{
     if(screen!=='course')return
     const t=e.target
-    if(t.dataset.config){
+    if(t.dataset.disputeSkill&&window.Disputes){
+      Disputes.configure(state(),t.dataset.disputeSkill,t.value)
+      save()
+    }else if(t.dataset.config){
       const key=t.dataset.config
       if(t.type==='number'&&!t.checkValidity()){t.value=state().settings[key];return}
       state().settings[key]=t.type==='checkbox'?t.checked:t.type==='number'?Number(t.value):t.value

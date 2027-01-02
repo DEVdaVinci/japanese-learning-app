@@ -151,6 +151,33 @@ for (const invalid of [null,{...fixture,size:0},{...fixture,size:fixture.size+1}
   {...fixture,type:'text/plain'},{...fixture,type:'',name:'example.json'}]) {
   assert.throws(()=>checkFile(invalid),/MP3/)
 }
+// Learner-supplied descriptions stay attached to one exact local clip. A
+// previous total cannot be reconstructed from the rate of the last playback.
+const {clipLabels,practiceStart,practiceGroups} = window.Ear._test
+const [flower,nose] = [...personal.keys()]
+const syntheticTags = clipLabels({speaker:'  Voice    A ',accent:'UNKNOWN',style:'News',extra:'ignored'})
+assert.deepEqual({...syntheticTags},{speaker:'Voice A',accent:'',style:'News'})
+assert.equal(clipLabels({speaker:'x'.repeat(52)}).speaker.length,40)
+assert.equal(clipLabels({accent:false}).accent,'')
+const legacy = {key:flower,starts:4,last:start,rate:0.75}
+const adjusted = practiceStart(legacy,start+1,0.75)
+assert.equal(legacy.starts,4)
+assert.equal(legacy.speeds,undefined)
+const labelled = practiceStart({key:nose,starts:0,labels:syntheticTags},start+2,1)
+const hidden = {...labelled,key:'unmatched',labels:{speaker:'PRIVATE REMOVED PROMPT'}}
+const grouped = practiceGroups([adjusted,labelled,hidden],personal)
+assert.equal(grouped.length,2)
+assert.equal(grouped[0].earlier,4)
+assert.equal(grouped[0].original,0)
+assert.equal(grouped[0].adjusted,1)
+assert.equal(grouped[1].original,1)
+assert.equal(grouped[1].adjusted,0)
+assert.equal(practiceGroups([adjusted,labelled],personal,{speaker:'Voice A',accent:''})[0].items[0],labelled)
+assert.equal(practiceGroups([adjusted,labelled],personal,{speaker:'Voice A',style:'Casual'}).length,0)
+assert.equal(practiceGroups([adjusted,labelled],personal,{speaker:''})[0].items[0],adjusted)
+assert.equal(practiceGroups([hidden],personal).length,0)
+assert.doesNotMatch(JSON.stringify(grouped),/PRIVATE REMOVED PROMPT/)
+
 const keyFor = clip => JSON.stringify([clip.word[0], 'synthetic gloss'])
 const earlier = {ear:{contacts:{},events:[first]}, playbackLog:[
   {word:keyFor(item),lang:'ja',requestedAt:start + 1,status:'failed',source:'recording'},

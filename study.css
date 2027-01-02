@@ -82,6 +82,22 @@
 .ear .panel{grid-template-columns:minmax(0,1fr)}
 .ear .panel>*{min-width:0}
 .ear input[type=file]{max-width:100%;min-width:0}
+.path .book-reference>div{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+.textbook-dialog{width:min(700px,calc(100% - 24px));max-height:92dvh;overflow:auto;padding:clamp(14px,4vw,26px);border:1px solid var(--line);border-radius:16px;background:var(--paper);color:var(--ink);overflow-wrap:anywhere}
+.textbook-dialog::backdrop{background:#102b29aa}
+.textbook-top,.textbook-actions,.textbook-pages{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.textbook-top{justify-content:space-between}
+.textbook-top h2{margin:0}
+.textbook-pages{margin:14px 0}
+.textbook-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;margin-top:16px}
+.textbook-fields>*{min-width:0}
+.textbook-dialog :is(input,textarea,button){max-width:100%;min-width:0}
+.textbook-dialog input[type=file]{display:block;width:100%}
+.textbook-photo{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.textbook-photo button{justify-self:start}
+.textbook-image{display:block;max-width:100%;max-height:45vh;object-fit:contain}
+.textbook-image[hidden]{display:none}
+.textbook-dialog :focus-visible{outline:3px solid var(--accent);outline-offset:3px}
 
 @media(max-width:720px){
   .study-start .actions{justify-content:flex-start}

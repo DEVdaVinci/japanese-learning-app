@@ -5,14 +5,14 @@ The candidate covers **109 sections and 835 bank prompts**. Learners can practis
 | Study area | Sections | Bank prompts | Test-out items | Different from section practice |
 | --- | ---: | ---: | ---: | ---: |
 | Hiragana and katakana | 55 | 442 | 442 | 0 |
-| Greetings and numbers | 6 | 42 | 24 | 0 |
-| Lessons 1–3 | 18 | 126 | 72 | 36 |
-| Number and time kanji | 15 | 105 | 60 | 30 |
-| Extensions and advanced scenarios | 12 | 84 | 48 | 0 |
+| Greetings and numbers | 6 | 42 | 24 | 18 |
+| Lessons 1–3 | 18 | 126 | 72 | 54 |
+| Number and time kanji | 15 | 105 | 60 | 45 |
+| Extensions and advanced scenarios | 12 | 84 | 48 | 36 |
 | Welcome desk, charity stall and film club | 3 | 36 | 10 | 0 |
-| **Total** | **109** | **835** | **656** | **66** |
+| **Total** | **109** | **835** | **656** | **153** |
 
-The 66 replacements sit outside the bank count. Each of the 18 sections in Lessons 1–3 gets a typed reading and a grammar choice. In 2.1, learners enter the price of the item near the listener and choose a word for a distant bicycle. Each of the 15 kanji sections gets a typed price or time and a pronunciation choice. For 七, learners enter the price 七百五円 in digits and choose the reading of 七万円. **590 test-out items reuse practice cues.** The 66 alternatives can become familiar on repeat attempts.
+The 153 alternatives sit outside the bank count. Each of 51 sections has three alternate prompts. **503 test-out items reuse practice cues.** These include 442 kana items, 51 listening items and 10 scenario items. The 153 alternatives can also become familiar on repeat attempts. A distinct prompt alone does not establish independent performance.
 
 ## What the results mean
 

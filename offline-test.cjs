@@ -237,7 +237,7 @@ async function test() {
   // fetch, a missing script or changed staged bytes must keep the old copy.
   const workerDb = await caches.open(vm.runInContext('catalog', context))
   const key = vm.runInContext('record', context)
-  const legacy = {...active,version:'0.5.1',pending:{...pending,version:'0.5.2'}}
+  const legacy = {...active,version:'0.5.1',pending:{...pending,version:'0.5.4'}}
   await workerDb.put(key, Response.json(legacy))
   const script = root + 'install.js'
   const original = await caches.open(active.name)

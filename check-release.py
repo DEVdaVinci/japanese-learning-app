@@ -37,7 +37,7 @@ REGRESSIONS = (
     "research-test.mjs", "vocab-study-test.mjs",
 )
 BROWSER = (
-    "document-save-check.cjs", "local-mp3-check.cjs", "guidance-ui-check.cjs", "novel-kanji-check.cjs",
+    "textbook-check.cjs", "dispute-check.cjs", "document-save-check.cjs", "local-mp3-check.cjs", "guidance-ui-check.cjs", "novel-kanji-check.cjs",
     "take-transfer-test.mjs", "voice-transfer-adversarial.mjs",
     "browser-check.cjs", "continuity-test.cjs", "integrity-test.cjs",
     "integrated-check.cjs", "study-risk.cjs", "course-path.cjs", "tools-check.cjs",
