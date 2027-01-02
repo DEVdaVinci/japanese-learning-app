@@ -13,7 +13,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
@@ -27,11 +27,8 @@ jobs:
           node-version: '22'
       - name: Check study logic
         run: node check.mjs
-      - name: Compile Android
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0" "platforms;android-35"
-          python3 build.py
-          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging build/unsigned.apk | head -5
+      - name: Test the offline Android release
+        uses: ./.github/actions/android-release
       - name: Smoke test web container
         run: |
           docker build -t japanese-learning-app-web .
@@ -44,7 +41,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     environment: android-release
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
     concurrency:
@@ -74,11 +71,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Build the versioned APK
+      - uses: actions/setup-node@v6
         if: steps.version.outputs.version
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0" "platforms;android-35"
-          python3 build.py
+        with:
+          node-version: '22'
+      - name: Build and audit the versioned offline APK
+        if: steps.version.outputs.version
+        uses: ./.github/actions/android-release
       - name: Sign with the existing Android identity and verify the APK
         if: steps.version.outputs.version
         env:
@@ -96,7 +95,7 @@ jobs:
           apk="JapaneseLearningApp-$VERSION_NAME.apk"
           tools="$ANDROID_HOME/build-tools/34.0.0"
           "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias release \
-            --ks-pass env:STORE_PASSWORD --key-pass env:STORE_PASSWORD --out "$apk" build/unsigned.apk
+            --ks-pass env:STORE_PASSWORD --key-pass env:STORE_PASSWORD --out "$apk" "$UNSIGNED_APK"
           unset STORE_PASSWORD
           "$tools/apksigner" verify --print-certs "$apk" > signer.txt
           grep -Fx "Signer #1 certificate SHA-256 digest: $(cat certificate.sha256)" signer.txt

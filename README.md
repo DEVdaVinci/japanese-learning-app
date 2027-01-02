@@ -1,8 +1,8 @@
 # Japanese Learning App
 
-## 0.5.2 offline release candidate
+## 0.5.4 offline release candidate
 
-Start with the [learner guide](OFFLINE.md) for the course, downloads, personal material and recovery. For this local candidate use the [unsigned Gradle build](device-check.md) to include Japanese photo recognition. The existing Python packaging path creates a separate build for comparison. The publishing workflow still uses that path.
+Start with the [learner guide](OFFLINE.md) and [release notes](CHANGELOG-0.5.4.md). Both pull request checks and Android publishing use the [Gradle release build](device-check.md). Before signing, the workflow checks the Japanese recognition model, native libraries, offline permissions and lesson assets.
 
 Serve the web package from a private localhost origin or HTTPS and keep the same origin across upgrades. Install and save **Lessons and recordings** before disconnecting. To run locally from unpacked web files, use `python -m http.server 8080 --bind 127.0.0.1` and visit http://127.0.0.1:8080/.
 
@@ -97,7 +97,7 @@ Open index.html locally or run the web lesson through Docker.
     docker build -t japanese-learning-app .
     docker run --rm -p 127.0.0.1:8080:8080 japanese-learning-app
 
-Visit http://127.0.0.1:8080/. Run `node check.mjs` with Node 22 or newer. For Android use Python 3, JDK 17 or 21 (JAVA_HOME) and Android SDK platform 35 with build-tools 34.0.0 (ANDROID_HOME). Run `python build.py` for build/unsigned.apk.
+Visit http://127.0.0.1:8080/. Run `node check.mjs` with Node 22 or newer. For Android use Python 3, JDK 17 or 21 (JAVA_HOME) and Android SDK platform 35 with build-tools 34.0.0 (ANDROID_HOME). Use Gradle 8.9 with `gradle -p android assembleRelease` and follow the [package checks](device-check.md). The Python comparison build omits photo recognition.
 
 For the optional mobile browser test, set `PLAYWRIGHT_CORE` to an installed playwright-core module path and `CHROME` to a Chromium executable. Set `PREVIOUS_HTML` to a local 0.3.0 index.html to test resuming a previous session. Run `node browser-check.cjs`. The test uses an isolated browser profile and simulated recognition results.
 
