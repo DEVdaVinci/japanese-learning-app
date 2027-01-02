@@ -4,6 +4,10 @@ on:
     branches: [codex-main, main]
   pull_request:
     branches: [codex-main, main]
+  workflow_dispatch:
+concurrency:
+  group: android-${{ github.event_name }}-${{ github.ref }}
+  queue: max
 permissions:
   contents: read
 jobs:
@@ -37,42 +41,82 @@ jobs:
           cmp index.html /tmp/lesson.html
   publish:
     needs: check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/codex-main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    environment: android-release
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: write
-    concurrency: android-release
+    concurrency:
+      group: android-release
+      queue: max
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Verify and publish a matching signed draft
+          fetch-depth: 0
+      - name: Choose the next Android version
+        id: version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version=$(cat VERSION)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          tag="v$version"
-          apk="JapaneseLearningApp-$version.apk"
-          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.draft and .name == \"Japanese Learning App $version\" and .target_commitish == \"codex-main\") | .id")
-          if [[ -z "$id" ]]; then
-            echo "No signed draft awaiting publication for $tag"
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          previous=$(git rev-parse --verify "refs/tags/$latest^{commit}")
+          if git merge-base --is-ancestor "$GITHUB_SHA" "$previous"; then
+            echo "This commit is already covered by $latest."
             exit 0
           fi
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq '.assets[].name')" = "$apk"
-          asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq '.assets[0].id')
-          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "$apk"
-          sha256sum --check release.sha256
+          git merge-base --is-ancestor "$previous" "$GITHUB_SHA"
+          python3 release.py "$latest" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v5
+        if: steps.version.outputs.version
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build the versioned APK
+        if: steps.version.outputs.version
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0" "platforms;android-35"
+          python3 build.py
+      - name: Sign with the existing Android identity and verify the APK
+        if: steps.version.outputs.version
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/release.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key"
+          unset KEYSTORE_BASE64
+          apk="JapaneseLearningApp-$VERSION_NAME.apk"
           tools="$ANDROID_HOME/build-tools/34.0.0"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0"
+          "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias release \
+            --ks-pass env:STORE_PASSWORD --key-pass env:STORE_PASSWORD --out "$apk" build/unsigned.apk
+          unset STORE_PASSWORD
           "$tools/apksigner" verify --print-certs "$apk" > signer.txt
           grep -Fx "Signer #1 certificate SHA-256 digest: $(cat certificate.sha256)" signer.txt
           "$tools/aapt" dump badging "$apk" > package.txt
-          grep -F "package: name='io.github.devdavinci.japaneselearninggap'" package.txt | grep -F "versionName='$version'"
+          grep -F "package: name='io.github.devdavinci.japaneselearninggap' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" package.txt
           grep -Fx "application-label:'Japanese Learning App'" package.txt
           unzip -p "$apk" assets/index.html | cmp - index.html
-          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/codex-main" --jq .commit.sha)" = "$GITHUB_SHA"
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" --silent
+          sha256sum "$apk" > release.sha256
+      - name: Publish the verified APK and check the public release
+        if: steps.version.outputs.version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION_NAME"
+          apk="JapaneseLearningApp-$VERSION_NAME.apk"
+          gh release create "$tag" "$apk" --target "$GITHUB_SHA" \
+            --title "Japanese Learning App $VERSION_NAME" --generate-notes --latest
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$tag"
+          mkdir downloaded
+          gh release download "$tag" --pattern "$apk" --dir downloaded
+          (cd downloaded && sha256sum --check ../release.sha256)
