@@ -1,0 +1,20 @@
+name: Build and audit offline Android
+description: Assemble the unsigned release with bundled Japanese OCR and check it before signing
+runs:
+  using: composite
+  steps:
+    - uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: '8.9'
+        cache-disabled: true
+    - name: Assemble and verify the offline APK
+      shell: bash
+      run: |
+        set -euo pipefail
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0" "platforms;android-35"
+        gradle -p android --no-daemon --console=plain assembleRelease
+        apk=android/build/outputs/apk/release/JapaneseLearningApp-release-unsigned.apk
+        python3 -I -B pack-audit.py --apk "$apk"
+        python3 -I -B android-offline-assert.py --apk "$apk"
+        node assets-check.mjs --gradle
+        echo "UNSIGNED_APK=$apk" >> "$GITHUB_ENV"

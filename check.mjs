@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 
@@ -174,3 +174,88 @@ assert.equal(counts(events.slice(0,6)).n,0)
 assert.equal(counts(events.map(e=>e.kind==='review'?{...e,at:2*day+2000}:e)).n,0)
 assert.equal(counts([...events.slice(0,6),{...events[0],session:2},...events.slice(6)]).n,0)
 console.log('Guided and custom fields, speech matching, calendar, timing and practice comparisons passed.')
+
+function checkKanaTrial(){
+  const experiment=vm.runInNewContext(rules+'\n({practiceIndex,assignKanaTrial,practiceSteps,trialReport,trialReviews})',{structuredClone})
+  const {practiceIndex,assignKanaTrial,practiceSteps,trialReport,trialReviews}=experiment
+  assert.throws(()=>assignKanaTrial([tea,tea]),/distinct/)
+  assert.throws(()=>assignKanaTrial([tea]),/two/)
+  const tosses=[0.1,0.9]
+  const trial=assignKanaTrial([tea,water,['ねこ','cat']],()=>tosses.shift())
+  assert.equal(trial.items.map(i=>i.extra).join(),'true,false,false')
+  assert.equal(assignKanaTrial([tea,water],()=>0.9).items[1].extra,true)
+  assert.equal(practiceSteps(prefs,false,null,null,trial.items[0]).at(-1).source,'trial')
+  assert.equal(practiceSteps(prefs,false,null,null,trial.items[1]).length,2)
+  assert.equal(practiceSteps(prefs,true,'kana',null,trial.items[0]).some(t=>t.source==='trial'),false)
+  const assigned={trial,id:100,at:5000,method:'Adaptive',complete:false}
+  const target=assigned.id+7*day
+  const contact=(word,kind,at,details={})=>({...event(kind,at,true),word,key:wordKey(word),session:assigned.id,...details})
+  const firstBatch=[contact(tea,'model',150),contact(water,'model',200)]
+  const history=practiceIndex(firstBatch)
+  const originalWater=history.lookup(wordKey(water))
+  const later=[contact(tea,'initial',300,{source:'trial'}),
+    contact(tea,'initial',400,{source:'learner',attempt:1}),
+    contact(tea,'model',target-100,{session:222}),
+    contact(tea,'review',target+1,{session:222,startedAt:target-1,ok:false})]
+  history.append(later)
+  assert.equal(history.lookup(wordKey(water)),originalWater)
+  assert.equal(JSON.stringify(history.records),JSON.stringify(byWord([...firstBatch,...later])))
+  assert.equal(trialReviews([assigned],history.lookup,target-1).length,0)
+  assert.equal(trialReviews([assigned],history.lookup,target).length,3)
+  history.append([contact(tea,'review',target+10,{session:333,startedAt:target+5,ok:false}),
+    contact(tea,'review',target+20,{session:444}),
+    contact(water,'review',target+day,{session:555})])
+  const report=trialReport(assigned,history.lookup)
+  assert.equal(report.extra.checked,1)
+  assert.equal(report.extra.right,0)
+  assert.equal(report.extra.delivered,1)
+  assert.equal(report.extra.ms,5000)
+  assert.equal(report.rows[0].changes,1)
+  assert(report.rows[0].recent&&report.rows[0].restudied)
+  assert(report.rows[1].late)
+  assert.equal(report.usual.reached,1)
+  assert.equal(report.usual.missing,2)
+  assert.equal(report.usual.upper,2)
+  assert.equal(trialReviews([assigned],history.lookup,target+2*day).length,0)
+  const overdue=practiceIndex([contact(tea,'review',target+day,{session:777,startedAt:target+500}),
+    contact(water,'model',target+2*day,{session:888})])
+  assert.equal(trialReviews([assigned],overdue.lookup,target+day).length,0)
+  const closed=trialReport(assigned,overdue.lookup)
+  assert.equal(closed.usual.ms,0)
+  assert.equal(closed.extra.checked,0)
+  assert.equal(closed.rows[0].late,true)
+  assert.equal(overdue.lookup(wordKey(tea)).gap,0)
+  assert.equal(overdue.lookup(wordKey(tea)).successes,0)
+  console.log('Incremental history, trial assignment, partial lessons, timing and missing outcomes passed.')
+}
+checkKanaTrial()
+
+function checkOfflineAssets(){
+  const base = new URL('https://study.invalid/lesson/')
+  function asset(ref, parent=base){
+    const url = new URL(ref, parent)
+    assert(url.href.startsWith(base.href), 'Asset must stay under the app prefix: '+ref)
+    const path = decodeURIComponent(url.pathname.slice(base.pathname.length))
+    const bytes = readFileSync(path)
+    assert(bytes.length, 'Empty asset: '+path)
+    return bytes
+  }
+
+  const scripts = []
+  for(const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)){
+    const src = match[1].match(/\bsrc=["']([^"']+)["']/i)
+    scripts.push(src ? asset(src[1]).toString('utf8') : match[2])
+  }
+  // Classic scripts share a global scope and must coexist with the inline lesson.
+  new vm.Script(scripts.join('\n;\n'))
+  for(const name of readdirSync('.')){
+    if(name.endsWith('.js'))new vm.Script(readFileSync(name,'utf8'),{filename:name})
+    if(name.endsWith('.webmanifest')){
+      const manifest = JSON.parse(asset(name))
+      for(const icon of manifest.icons)asset(icon.src,new URL(name,base))
+    }
+  }
+  for(const [,ref] of html.matchAll(/<link\b[^>]*\bhref=["']([^"']+)["']/gi))asset(ref)
+  console.log('Classic scripts, linked files and manifest icons passed under a URL prefix.')
+}
+checkOfflineAssets()

@@ -3,20 +3,38 @@ const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright-core')
 const fs = require('node:fs')
 const assert = require('node:assert/strict')
 
+const types={
+  js:'text/javascript', css:'text/css', webmanifest:'application/manifest+json',
+  json:'application/json', mp3:'audio/mpeg', md:'text/markdown', txt:'text/plain',
+  png:'image/png', svg:'image/svg+xml', webp:'image/webp', ico:'image/x-icon'
+}
+
 async function run(){
   const browser=await chromium.launch({executablePath:process.env.CHROME,headless:true})
   try{
-    const page=await browser.newPage({viewport:{width:360,height:780}})
+    const page=await browser.newPage({viewport:{width:360,height:780},serviceWorkers:'block'})
     page.setDefaultTimeout(5000)
     const errors=[]
-    page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)})
+    page.on('pageerror',e=>{errors.push(e.message);console.error(e.stack||e.message)})
+    page.on('requestfailed',request=>{
+      if(['stylesheet','script'].includes(request.resourceType()))errors.push(request.url())
+    })
     page.on('dialog',dialog=>dialog.accept())
     let old=process.env.PREVIOUS_HTML
-    await page.route('https://study.invalid/**',r=>{
-      const path=new URL(r.request().url()).pathname.slice(1)
-      if(!path)return r.fulfill({contentType:'text/html; charset=utf-8',body:fs.readFileSync(old||'index.html')})
-      if(/^audio\/ja\d+.mp3$/.test(path))return r.fulfill({contentType:'audio/mpeg',body:fs.readFileSync(path)})
-      return r.abort()
+    // Exercise subdirectory installs. Only the intercepted origin supplies assets.
+    const base=new URL('https://study.invalid/lesson/')
+    await page.context().route('**/*',r=>{
+      const url=new URL(r.request().url())
+      if(!url.href.startsWith(base.href))return r.abort()
+      const path=decodeURIComponent(url.pathname).slice(base.pathname.length)
+      if(!path || path==='index.html'){
+        return r.fulfill({contentType:'text/html; charset=utf-8',body:fs.readFileSync(old||'index.html')})
+      }
+      const allowed=/^[\w.-]+\.(js|css|webmanifest)$/.test(path) ||
+        (/^(audio|icons|course)\/[\w./ -]+$/.test(path) && !path.includes('..'))
+      if(!allowed || !fs.existsSync(path) || !fs.statSync(path).isFile())return r.abort()
+      const contentType=types[path.split('.').pop()] || 'application/octet-stream'
+      return r.fulfill({contentType,body:fs.readFileSync(path)})
     })
     const state=()=>page.evaluate(()=>screen)
     async function act(id){
@@ -30,7 +48,7 @@ async function run(){
       assert.equal(await page.evaluate(()=>data.run.practice.result.ok),true,text)
       await act('nextPractice')
     }
-    await page.goto('https://study.invalid/')
+    await page.goto(base.href)
     await page.waitForFunction(()=>ready)
     if(old){
       await act('start')
@@ -40,12 +58,28 @@ async function run(){
       await page.reload()
       await page.waitForFunction(()=>ready)
       await act('resume')
-      await act('card')
+      // Older builds paused on the card. Newer ones save the exact exercise.
+      if(await state()==='learn')await act('card')
+      assert.equal(await state(),'practice')
       await answer('student')
       await act('pause')
       await act('stop')
       await act('today')
     }
+    assert.deepEqual(errors,[])
+    await page.evaluate(async()=>{
+      for(const link of document.querySelectorAll('link[rel=stylesheet]')){
+        if(!link.sheet)throw Error('Missing stylesheet: '+link.href)
+      }
+      const manifest=await fetch(document.querySelector('link[rel=manifest]').href)
+      const {icons}=await manifest.json()
+      const files=icons.map(icon=>new URL(icon.src,manifest.url))
+      files.push('sw.js','audio/ja000.mp3')
+      for(const file of files){
+        const response=await fetch(file)
+        if(!response.ok || !(await response.blob()).size)throw Error('Missing asset: '+file)
+      }
+    })
     await act('planner')
     await page.fill('[data-pref=goal]','2')
     await act('generate')
@@ -107,6 +141,7 @@ async function run(){
     await page.selectOption('[data-set=first][data-step="1"][data-prop=cue]','audio')
     await act('today')
     await act('start')
+    await page.waitForFunction(()=>data.run?.plays?.some(p=>p.lang==='ja'))
     assert.equal(await page.evaluate(()=>data.run.plays[0].lang),'ja')
     await act('card')
     await answer('gakusei')
@@ -189,8 +224,64 @@ async function run(){
     await act('stop')
     await act('progress')
     assert.match(await page.innerText('main'),/Answers matching another word/)
+    await act('today')
+    await act('new')
+    await page.fill('#name','Personal trial')
+    await page.fill('#pairs','ねこ, cat\nいぬ, dog')
+    await act('add')
+    await act('trialSetup')
+    await act('beginTrial')
+    assert.match(await page.innerText('#error'),/at least two/)
+    for(const box of await page.locator('[name=trialWord]').all())await box.check()
+    await act('beginTrial')
+    const assigned=await page.evaluate(()=>data.run.trial.items)
+    assert.equal(assigned.filter(item=>item.extra).length,1)
+    await act('pause')
+    // Keep the simulated day-one clock through the reload and follow-up.
+    await page.addInitScript(()=>{const now=Date.now;Date.now=()=>now()+86410000})
+    await page.reload()
+    await page.waitForFunction(()=>ready)
+    await act('resume')
+    assert.deepEqual(await page.evaluate(()=>data.run.trial.items),assigned)
+    for(const {word:[ja,en],extra} of assigned){
+      await act('card')
+      await answer(en)
+      if(extra){
+        await answer(ja)
+      }else{
+        await page.fill('#entry',ja)
+        await act('checkPractice')
+        await page.selectOption('#extra','kana')
+        await act('extra')
+      }
+      await answer(ja)
+    }
+    assert.equal(await state(),'rebuild')
+    assert.equal(await page.evaluate(()=>log.filter(e=>e.source==='trial').length),1)
+    assert.equal(await page.evaluate(()=>log.filter(e=>e.source==='learner').length),1)
+    await act('pause')
+    await act('stop')
+    await page.evaluate(()=>{
+      const start=data.sessions.at(-1).id
+      Date.now=()=>start+7*day+5000
+    })
+    await act('today')
+    await act('trialReview')
+    for(let i=0;i<2;i++){
+      await page.fill('[data-row]',await page.evaluate(()=>lesson[data.run.queue[data.run.pos]][0]))
+      await act('commit')
+    }
+    await act('advance')
+    await act('progress')
+    await page.locator('details').filter({hasText:'Personal trial'}).first().locator('summary').first().click()
+    assert.equal(await page.getByText(/Week correct 1\/1/).count(),2)
+    assert.match(await page.innerText('main'),/1 field added by you/)
+    await act('today')
+    assert.equal(await page.locator('[data-act=trialReview]').count(),0)
+    await act('trialSetup')
+    assert.equal(await page.locator('[name=trialWord]').count(),0)
     assert.deepEqual(errors,[])
-    console.log('Mobile lesson, planner, resume, repair, delayed review, audio, simulated speech and ink passed.')
+    console.log('Mobile lesson, planner, resume, repair, delayed review, audio, simulated speech, ink and trial passed.')
   }finally{await browser.close()}
 }
 run().catch(e=>{console.error(e);process.exitCode=1})

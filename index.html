@@ -1,8 +1,11 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
+<meta name="course-version" content="0.5.4">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Japanese Learning App</title>
+<link rel="manifest" href="app.webmanifest">
+<link rel="stylesheet" href="study.css">
 <style>
 *{box-sizing:border-box}
 :root{--ink:#183837;--muted:#566b67;--line:#d7dfd6;--paper:#fbfaf5;--accent:#ad4228;--pale:#e6eee5}
@@ -218,7 +221,7 @@ function matchesMeaning(word,input,words){
 }
 function grade(items,answers,kind){
  const used=new Set()
- const matches=(i,ja,en)=>(kind==='meaning'||acceptsKana(lesson[i][0],ja))&&(kind==='spelling'||lesson[i].slice(1).some(m=>norm(m)===norm(en)))
+ const matches=(i,ja,en)=>(kind==='meaning'||acceptsKana(lesson[i][0],ja))&&(kind==='spelling'||matchesMeaning(lesson[i],en,items.map(j=>lesson[j])))
  const order=ids(items.length).sort((a,b)=>Number(matches(items[b],...answers[b]))-Number(matches(items[a],...answers[a])))
  const scored=[]
  for(const idx of order){
@@ -429,6 +432,100 @@ function shuffled(items){
 function practicePlan(n,mode){
   return plan(n, mode==='Full')
 }
+
+// One assignment per word, stored in the run before any answer is shown.
+// Adjacent words share a block. A separate fair coin handles an odd last word.
+function assignKanaTrial(words,random=Math.random){
+  const items=words.map(word=>({word,key:wordKey(word),extra:false}))
+  if(items.length<2||new Set(items.map(item=>item.key)).size!==items.length){
+    throw Error('Choose at least two distinct words.')
+  }
+  for(let i=0;i<items.length;i+=2){
+    items[i].extra=random()<0.5
+    if(items[i+1])items[i+1].extra=!items[i].extra
+  }
+  return {version:1,items}
+}
+
+function practiceSteps(prefs,fix,side,prior,assignment){
+  const recent=prior?.events.filter(event=>['spelling','review'].includes(event.kind)).slice(-3)||[]
+  const hard=recent.some(event=>!event.ok||event.effort==='Hard')
+  const steps=stepsFor(prefs,fix,side,hard)
+  if(!fix&&assignment?.extra)steps.push({...stepFor('kana'),source:'trial'})
+  return steps
+}
+
+function practiceMode(step,fallback){
+  if(!fallback)return step.mode
+  return isEnglish(step.mode)?'en':'kana'
+}
+
+// The fixed window measures performance under the learner's actual review
+// routine. Intervening study is part of the cost, even after an early stop.
+function trialTarget(session){
+  return session.id+7*day
+}
+function trialOutcome(session,events){
+  const target=trialTarget(session)
+  const close=target+day
+  let ms=0,lessonMs=0,changes=0,attempts=0,lastContact=null
+  let reached=false,delivered=false,restudied=false,clockChanged=false
+  function work(){
+    return {ms,lessonMs,changes,attempts,reached,delivered,restudied,clockChanged}
+  }
+  for(const event of events){
+    // Eligible items have no recorded history before assignment. Keep events
+    // in storage order if the device clock moved backwards during a lesson.
+    if(event.at<(lastContact??session.id))clockChanged=true
+    const start=event.startedAt??event.at
+    if(event.kind==='review'&&start>=target){
+      return {...work(),check:start,
+        recent:lastContact!==null&&start>=lastContact&&start-lastContact<day,
+        late:event.at>=close,correct:event.ok}
+    }
+    lastContact=event.at
+    if(event.at>=close)continue
+    ms+=event.ms
+    if(event.session===session.id){
+      lessonMs+=event.ms
+      reached=true
+      if(event.source==='trial')delivered=true
+    }else if(event.kind==='model')restudied=true
+    if(event.source==='learner'&&event.attempt===1)changes++
+    if(drills.includes(event.kind))attempts++
+  }
+  return {...work(),check:null}
+}
+
+function trialReport(session,lookup){
+  const rows=session.trial.items.map(item=>({
+    ...item,...trialOutcome(session,lookup(item.key)?.events||[])
+  }))
+  function summarize(extra){
+    const group=rows.filter(row=>row.extra===extra)
+    const checked=group.filter(row=>row.check!==null&&!row.late)
+    const right=checked.filter(row=>row.correct).length
+    const missing=group.length-checked.length
+    return {total:group.length,checked:checked.length,right,missing,upper:right+missing,
+      reached:group.filter(row=>row.reached).length,
+      delivered:group.filter(row=>row.delivered).length,
+      ms:group.reduce((sum,row)=>sum+row.ms,0)}
+  }
+  const unallocated=Math.max(0,Math.round((session.ms||0)-rows.reduce((sum,r)=>sum+r.lessonMs,0)))
+  return {target:trialTarget(session),rows,unallocated,usual:summarize(false),extra:summarize(true)}
+}
+
+function trialReviews(sessions,lookup,now){
+  for(const session of sessions){
+    if(!session.trial)continue
+    const target=trialTarget(session)
+    if(now<target||now>=target+day)continue
+    // Keep each list separate so two lists can't introduce conflicting cues.
+    const pending=trialReport(session,lookup).rows.filter(item=>item.check===null)
+    if(pending.length)return pending.map(item=>({word:item.word,method:session.method}))
+  }
+  return []
+}
 function delayedRetry(queue, pos, key){
   // Require two distinct intervening targets, even when the queue already contains retries.
   const others = new Set()
@@ -494,7 +591,7 @@ function statsFor(events){
       if(ok) milestone('Recalled kana',event,i+1)
       if(anchor===null) anchor=at
       if(kind==='review'){
-        gap=Math.max(0,(event.startedAt??at)-lastContact)
+        gap=i===0?0:Math.max(0,(event.startedAt??at)-lastContact)
         lastReview=event
         if(gap>=day && ok){
           successes++
@@ -530,12 +627,31 @@ function statusOf(record,now){
   return record.gap>=day?'Recalled after 24h+':'Recalled with recent contact'
 }
 function byWord(log){
-  const groups=new Map()
-  for(const e of log){
-    if(!groups.has(e.key)) groups.set(e.key,[])
-    groups.get(e.key).push(e)
+  return practiceIndex(log).records
+}
+
+// Build once on load. On submission only words in the incoming batch need rescoring.
+function practiceIndex(history){
+  const records=[]
+  const positions=new Map()
+  function append(batch){
+    const changed=new Set()
+    for(const event of batch){
+      if(!positions.has(event.key)){
+        positions.set(event.key,records.length)
+        records.push({key:event.key,word:event.word,events:[]})
+      }
+      const index=positions.get(event.key)
+      records[index].events.push(event)
+      changed.add(index)
+    }
+    for(const index of changed){
+      const record=records[index]
+      Object.assign(record,statsFor(record.events))
+    }
   }
-  return [...groups].map(([key,events])=>({key,word:events[0].word,...statsFor(events)}))
+  append(history)
+  return {records,append,lookup:key=>records[positions.get(key)]}
 }
 function weekComparison(records,method){
   const all=records.filter(r=>r.method===method)
@@ -908,11 +1024,33 @@ function listenButtons(word,language='both',conceal=false){
   const make=(lang,title)=>`<button type="button" data-audio="${id}" data-language="${lang}" aria-label="Play ${lang==='ja'?'Japanese':'English'} · ${conceal?'prompt':escapeText(word[lang==='ja'?0:1])}">▶ ${title}</button>`
   const native=nativeReadings.has(word[0])
   return `<div class="listen">
-    ${language==='en'?'':make('ja',native?'Japanese · Native':'Japanese · Device')}
+    ${language==='en'?'':make('ja',native?'Japanese · Recording':'Japanese · Device')}
     ${language==='ja'?'':make('en','English')}
     <small role="status"></small></div>`
 }
+// Only confirmed playback changes study history. Diagnostic entries are bounded
+// and never include recordings or private study text beyond the word identity.
+let wordAudio=null
+function changePlayback(id,status,source){
+  const live=wordAudio
+  if(id!==playId||!live||live.id!==id)return
+  const entry=live.entry
+  if(status==='completed'&&!entry.startedAt)status='failed'
+  const at=Date.now()
+  if(status==='started'){
+    if(entry.startedAt)return
+    entry.startedAt=at
+    entry.source=source
+    live.contact(at)
+  }else{
+    entry.endedAt=at
+    wordAudio=null
+  }
+  entry.status=status
+  if(ready)save()
+}
 function stopAudio(){
+  changePlayback(playId,'interrupted')
   playId++
   if(activeClip){
     activeClip.onerror=null
@@ -924,6 +1062,8 @@ function stopAudio(){
 }
 function voiceError(id){
   if(id!==playId)return
+  changePlayback(id,'failed')
+  if(screen==='course')window.Study?.playbackError()
   const el=app.querySelector('[data-playing] small')
   if(el)el.textContent='Install or enable a voice for this language in text-to-speech settings, then try again.'
 }
@@ -937,9 +1077,11 @@ function readAloud(value,lang,id){
   const utterance=new SpeechSynthesisUtterance(value)
   utterance.lang=lang==='ja'?'ja-JP':'en-US'
   const voices=speechSynthesis.getVoices().filter(v=>v.lang.split(/[-_]/)[0]===lang)
-  const preferred=voices.find(v=>v.localService)||voices[0]
+  const preferred=voices.find(v=>v.localService)
   if(preferred)utterance.voice=preferred
-  else if(speechSynthesis.getVoices().length)return voiceError(id)
+  else return voiceError(id)
+  utterance.onstart=()=>changePlayback(id,'started','device speech')
+  utterance.onend=()=>changePlayback(id,'completed')
   utterance.onerror=()=>voiceError(id)
   speechSynthesis.speak(utterance)
 }
@@ -949,19 +1091,25 @@ function playWord(control,automatic=false){
   const id=playId
   const word=shownWords[Number(control.dataset.audio)]
   const lang=control.dataset.language
-  if(data.run){
-    charge()
-    ;(data.run.plays??=[]).push({lang,at:Date.now(),automatic,word:wordKey(word)})
-  }else if(screen==='listen'){
-    const key=wordKey(word),at=Date.now()
-    const prior=records.find(r=>r.key===key)
-    if(prior){
-      pending.push({at,key,word,kind:'listening',ms:0,method:prior.method,repeated:true,plays:[{lang,at}]})
-    }else{
-      data.previews.push({at,key,lang})
+  const run=data.run,key=wordKey(word)
+  const entry={requestedAt:Date.now(),lang,automatic,word:key,status:'requested',source:'device speech'}
+  const recent=data.playbackLog??=[]
+  recent.push(entry)
+  if(recent.length>500)recent.splice(0,recent.length-500)
+  if(run)charge()
+  wordAudio={id,entry,contact(at){
+    const exposure={lang,at,automatic,word:key,source:entry.source}
+    if(run&&data.run===run){
+      ;(run.plays??=[]).push(exposure)
+    }else if(!run&&screen==='listen'){
+      const prior=historyIndex.lookup(key)
+      const assigned=!prior&&data.sessions.find(s=>s.trial?.items.some(item=>item.key===key))
+      if(prior||assigned){
+        pending.push({at,key,word,kind:'listening',ms:0,method:prior?.method??assigned.method,repeated:true,plays:[exposure]})
+      }else data.previews.push({at,key,lang})
     }
-    save()
-  }
+  }}
+  save()
   const previous=app.querySelector('[data-playing]')
   if(previous){
     delete previous.dataset.playing
@@ -974,10 +1122,13 @@ function playWord(control,automatic=false){
   if(lang==='ja' && nativeReadings.has(ja)){
     const filename=nativeReadings.get(ja)
     const source=window.LessonSpeech?window.LessonSpeech.clip(filename):'audio/'+filename+'.mp3'
+    entry.source='recording'
     const fallback=()=>{
       if(id!==playId || !activeClip)return
       activeClip.onerror=null
       activeClip=null
+      if(entry.startedAt)return voiceError(id)
+      entry.source='device speech'
       box.querySelector('small').textContent='Recording unavailable. Trying the device voice.'
       readAloud(ja,lang,id)
     }
@@ -985,19 +1136,23 @@ function playWord(control,automatic=false){
     if(!source)return fallback()
     activeClip.onerror=fallback
     activeClip.src=source
-    activeClip.play().catch(fallback)
+    const clip=activeClip
+    clip.onended=()=>{if(activeClip===clip)changePlayback(id,'completed')}
+    clip.play().then(()=>{
+      if(activeClip===clip)changePlayback(id,'started','recording')
+    }).catch(()=>{if(activeClip===clip)fallback()})
   }else readAloud(lang==='ja'?pronunciation:en.replaceAll('’',"'"),lang,id)
 }
 function listenList(){
   const selected=data.lists[data.selected]
   const count=selected.words.filter(w=>nativeReadings.has(w[0])).length
   return `${marker('Pronunciation')}<h1>${escapeText(selected.name)}</h1>
-    <p>${count} of ${selected.words.length} Japanese words have native recordings. Other words and English use device voices.</p>
+    <p>${count} of ${selected.words.length} Japanese words have bundled recordings. Other words and English use installed local voices.</p>
     <div class="actions">${button('library','← Library','secondary')}${primary('today','Set up lesson')}</div>
     <section class="card">${selected.words.map(([ja,en])=>`<div class="listenrow">
       <div><strong lang="ja">${escapeText(ja)}</strong><br>${escapeText(en)}</div>
       ${listenButtons([ja,en])}</div>`).join('')}</section>
-    <p>Audio requests are recorded. Listening to a studied word postpones its next check by at least 24 hours from now.</p>
+    <p>Only playback that starts counts as exposure. Listening to a studied word postpones its next check by at least 24 hours from now.</p>
     ${button('library','← Library','secondary')}`
 }
 
@@ -1126,11 +1281,9 @@ function changeDraft(words,add){
 
 function setupPractice(i,fix,fromPrompt=false){
   const s=data.run
-  const prior=records.find(r=>r.key===wordKey(lesson[i]))
-  const recent=prior?.events.filter(e=>['spelling','review'].includes(e.kind)).slice(-3)||[]
-  const hard=recent.some(e=>!e.ok||e.effort==='Hard')
+  const prior=historyIndex.lookup(wordKey(lesson[i]))
   const side=fromPrompt?(s.round==='meaning'||s.round==='choice'?'en':'kana'):null
-  const steps=stepsFor(s.prefs||data.prefs,fix,side,hard)
+  const steps=practiceSteps(s.prefs||data.prefs,fix,side,prior,s.trial?.items[i])
   s.practice={i,fix,fromPrompt,steps,index:0,rep:0,tries:0}
   enter('practice')
 }
@@ -1147,21 +1300,23 @@ function finishPractice(){
 }
 function checkPractice(forgot=false,selfRating=null){
   const s=data.run,d=s.practice,t=d.steps[d.index]
-  const mode=d.fallback?(isEnglish(t.mode)?'en':'kana'):t.mode
+  const mode=practiceMode(t,d.fallback)
   const answer=forgot?'':(d.answer||'').trim()
   if(!forgot&&!answer&&selfRating===null){
     document.getElementById('error').textContent=isSpeech(mode)?'Tap Speak and choose a transcript, or type instead.':'Enter an answer first.'
     return false
   }
   const word=lesson[d.i]
-  const ok=selfRating??matchesStep(word,mode,answer,lesson)
+  const mark=strictVocabulary(s)?window.LegacyGrade.practice(s,d.i,mode,answer,selfRating):null
+  const ok=mark?mark.ok:(selfRating??matchesStep(word,mode,answer,lesson))
   const selfChecked=selfRating!==null
   const guesses=d.guesses
   const matchedChoices=guesses?.flatMap((v,i)=>matchesStep(word,mode,v.text,lesson)?[i]:[])
   observe(d.i,d.fix?'corrective':'initial',consume(),{mode,requested:t.mode,cue:t.cue,
-    attempt:++d.tries,step:d.index+1,rep:d.rep+1,answer,ok,guesses,matchedChoices,selfChecked,assisted:!!d.assisted||t.cue==='copy'})
+    source:t.source||'routine',readInstead:!!d.readInstead,
+    attempt:++d.tries,step:d.index+1,rep:d.rep+1,answer,ok,...mark,guesses,matchedChoices,selfChecked,assisted:!!d.assisted||t.cue==='copy'})
   delete d.comparing
-  d.result={ok,answer,mode,guesses,matchedChoices,selfChecked}
+  d.result={ok,...mark,answer,mode,guesses,matchedChoices,selfChecked}
   d.answer=''
   delete d.guesses
   return true
@@ -1173,7 +1328,7 @@ function nextPractice(){
   else observe(d.i,'confirmation',consume())
   delete d.result
   d.strokes=[]
-  if(!ok){
+  if(ok===false){
     d.assisted=true
     d.readInstead=false
     return
@@ -1196,10 +1351,30 @@ function sequence(key,title){
     ${button('append-'+key,'+ Add field','secondary')}</section>`
 }
 const toggle=(key,text)=>`<label class="choice"><input type="checkbox" data-pref="${key}" ${data.prefs[key]?'checked':''}>${text}</label>`
+function strictVocabulary(run){
+  return run?.strictLegacy===1 && window.LegacyGrade.enabled(run)
+}
+function strictInstruction(run,mode,id){
+  if(!strictVocabulary(run))return ''
+  const hint=mode==='en'?window.LegacyGrade.meaningPrompt(run.words[id]):
+    mode==='rebuild'?window.LegacyGrade.englishPrompt:
+    mode==='choice'?'Choose the English label from this card.':
+    ['kana','ink'].includes(mode)?window.LegacyGrade.kanaPrompt:''
+  return hint?`<p class="note">${escapeText(hint)}</p>`:''
+}
+// The v1 recovery format expects n to be the total number presented (at least one).
+// Only include verified results in the displayed denominator.
+function roundCount(row,full=false){
+  const open=Number.isSafeInteger(row.ungraded)&&row.ungraded>0&&row.ungraded<=row.n?row.ungraded:0
+  const n=row.n-open
+  const count=full?(n?row.right+' of '+n+' correct':'No graded answers'):ratio({right:row.right,n})
+  return count+(open?' · '+open+' ungraded':'')
+}
 function settings(){
   const p=data.prefs
   return `<section class="focus">${marker('Practice settings')}<h1>How you practise</h1>
     ${toggle('auto','Play Japanese on study cards and the prompt language on questions')}
+    ${window.LegacyGrade.setting(p)}
     <div class="card"><h2>Exercises</h2>
     <label>Routine<select id="routine">${option('guide','Guided',p.guided)}${option('custom','Build my own',!p.guided)}</select></label>
     ${p.guided?`<p class="note">Type the English meaning once, then the kana once. Type kana twice during corrections or when any of the last three kana checks was missed or rated Hard.</p>
@@ -1213,7 +1388,7 @@ function settings(){
 function practice(){
   const d=data.run.practice,t=d.steps[d.index],word=lesson[d.i],r=d.result
   const en=isEnglish(t.mode),lang=en?'ja':'en'
-  const mode=d.fallback?(en?'en':'kana'):t.mode
+  const mode=practiceMode(t,d.fallback)
   const audioOnly=t.cue==='audio'&&!d.readInstead
   const cue=t.cue==='blank'?'':t.cue==='copy'?model(word):
     `${audioOnly?'':`<div class="center ${en?'jp':'big serif'}" lang="${lang}">${escapeText(word[en?0:1])}</div>`}
@@ -1226,10 +1401,17 @@ function practice(){
       <p>Check the characters, small kana and long vowels. Your rating is saved as a self-check.</p>
       <div class="actions">${primary('inkMatch','I wrote it correctly') }${button('inkMiss','Try again','secondary')}</div>`
   }
+  if(r?.ok===null && strictVocabulary(data.run)){
+    return head+`<h1>Compare your answer</h1><p>${escapeText(r.answer||'Skipped')}</p>
+      ${window.LegacyGrade.correction(r,word)}
+      ${listenButtons(word)}<p>This does not count as a miss.</p>
+      <div class="actions">${primary('nextPractice',last?'Continue':'Next field')}</div>`
+  }
   if(r){
     return head+`<h1 class="${r.ok?'good':'bad'}">${r.selfChecked?'Self-check':isSpeech(r.mode)?(r.ok?'Transcript matches':'Check the transcript'):r.ok?'Correct':'Try that again'}</h1>
       <div class="card center"><small>${outputs[r.mode]}</small><div class="big">${r.selfChecked?(r.ok?'Matched':'Needs practice'):escapeText(r.answer||'Skipped')}</div>
       ${isSpeech(r.mode)&&r.guesses?.length?`<p>${r.matchedChoices?.length?'Matching transcript · '+r.matchedChoices.map(i=>escapeText(r.guesses[i].text)).join(' / '):'The recognizer returned no exact match.'}</p>`:''}
+      ${r.close?'<p>Close spelling. Check each character against the model.</p>':''}
       ${r.mode==='ink'?pad(true):''}
       ${!r.ok||r.mode==='ink'?`<hr>${model(word)}`:''}
       ${r.mode==='ink'&&!r.selfChecked?'<p>Compare your strokes above. Only the typed kana was graded.</p>':''}</div>
@@ -1241,12 +1423,13 @@ function practice(){
     <input type="text" id="entry" lang="${en||mode==='roma'?'en':'ja'}" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="120" value="${escapeText(d.answer||'')}"></label>`
   return head+`<h1>${outputs[mode]}</h1><p>${t.cue==='blank'?'Recall the word you just practised without a hint.':cues[t.cue]}</p>
     <section class="card"><div class="center">${cue}</div>${cue?'<hr>':''}
+    ${strictInstruction(data.run,mode,d.i)}
     ${isSpeech(mode)?speechPanel(d):((mode==='ink'?pad(false):'')+input)}
     <p role="alert" id="error" class="bad"></p>
     <div class="actions">${primary('checkPractice',mode==='ink'?'Check typed kana':'Check answer')}
     ${mode==='ink'?button('compareInk','Compare without typing','secondary'):''}
     ${mode==='roma'||mode==='ink'?button('typeInstead','Use kana keyboard'):''}
-    ${button('forgotPractice','I forgot','secondary')}</div></section>`
+    ${button('forgotPractice',strictVocabulary(data.run)&&['en','kana','ink'].includes(mode)?'Skip':'I forgot','secondary')}</div></section>`
 }
 function model(word){
   return `<div lang="ja" class="jp">${escapeText(word[0])}</div><span class="big serif">${escapeText(word[1])}</span>${listenButtons(word)}`
@@ -1355,10 +1538,11 @@ function startSpeech(){
 
 function practiceGroups(records,sessions){
   const groups=new Map()
+  const sessionsById=new Map(sessions.map(session=>[session.id,session]))
   for(const r of records){
     const first=r.events[0]
-    const session=sessions.find(s=>s.id===first.session)
-    if(!session?.newList||!session.tracked)continue
+    const session=sessionsById.get(first.session)
+    if(!session?.newList||!session.tracked||session.trial)continue
     const events=r.events.filter(e=>e.session===first.session)
     const initial=events.filter(e=>e.kind==='initial')
     if(!initial.length)continue
@@ -1468,7 +1652,7 @@ const minutes=ms=>`${(ms/60000).toFixed(1)} min`
 const describeGap=ms=>ms>=day ? (ms/day).toFixed(1)+' days' : duration(ms)
 let data={revision:0,lists:[{name:'At the tea shop',words:sample}],selected:0,
           count:6,method:'Adaptive',run:null,sessions:[]}
-let log=[],pending=[],records=[],db,screen='today',detailIndex=0
+let log=[],pending=[],records=[],historyIndex,db,screen='today',detailIndex=0
 let ready=false,busy=false,clock=0
 let nextWrite=Promise.resolve()
 function fail(error){
@@ -1481,7 +1665,9 @@ function fail(error){
   app.prepend(banner)
 }
 function openStorage(){
-  const request=indexedDB.open('jla-study',1)
+  let request
+  try{request=indexedDB.open('jla-study',1)}
+  catch(error){fail(Error('Device storage is unavailable. '+error.message));return}
   request.onupgradeneeded=()=>{
     request.result.createObjectStore('state')
     request.result.createObjectStore('practice',{autoIncrement:true})
@@ -1494,37 +1680,57 @@ function openStorage(){
     const events=tx.objectStore('practice').getAll()
     tx.onabort=()=>fail(tx.error)
     tx.oncomplete=()=>{
-      if(saved.result) data=saved.result
-      data.prefs??=defaults()
-      data.plans??={}
-      data.previews??=[]
-      installLessons(data)
-      if(!saved.result){
-        data.selected=1
-        data.count=data.lists[1].words.length
+      try{
+        if(window.StartupRecovery?.requested())return StartupRecovery.open(db)
+        window.Recovery?.checkStartup?.(saved.result,events.result)
+        if(saved.result) data=saved.result
+        data.prefs??=defaults()
+        data.plans??={}
+        data.previews??=[]
+        if(!Array.isArray(data.playbackLog))data.playbackLog=[]
+        let interrupted=false
+        for(const entry of data.playbackLog){
+          if(entry&&['requested','started'].includes(entry.status)){
+            interrupted=true
+            entry.status='interrupted'
+            entry.reason='App restarted before playback finished'
+          }
+        }
+        installLessons(data)
+        if(!saved.result){
+          data.selected=1
+          data.count=data.lists[1].words.length
+        }
+        log=events.result
+        historyIndex=practiceIndex(log)
+        records=historyIndex.records
+        if(data.run){
+          screen='paused'
+          data.run.breaks??=[]
+          data.run.pausedAt??=data.run.savedAt||Date.now()
+          data.run.reason??='Closed'
+          lesson=data.run.words
+        }
+        ready=true
+        if(data.course?.session)data.course.session.active=0
+        if(interrupted)save()
+        render(false)
+      }catch(error){
+        fail(error)
+        window.StartupRecovery?.open(db,error)
       }
-      log=events.result
-      records=byWord(log)
-      if(data.run){
-        screen='paused'
-        data.run.breaks??=[]
-        data.run.pausedAt??=data.run.savedAt||Date.now()
-        data.run.reason??='Closed'
-        lesson=data.run.words
-      }
-      ready=true
-      render(false)
     }
   }
 }
 function save(){
   if(data.run)data.run.savedAt=Date.now()
   const expected=data.revision++
+  window.Research?.capture(data,log,pending)
   const snapshot=structuredClone(data)
   const batch=pending.splice(0)
   if(batch.length) {
     log.push(...batch)
-    records=byWord(log)
+    historyIndex.append(batch)
   }
   nextWrite=nextWrite.then(()=>new Promise((resolve,reject)=>{
     const tx=db.transaction(['state','practice'],'readwrite')
@@ -1544,6 +1750,7 @@ function save(){
     tx.onabort=()=>reject(conflict?Error('Another tab saved a newer session.'):tx.error || Error('Storage unavailable.'))
   }))
   nextWrite.catch(err=>{if(ready)fail(err)})
+  if(window.Handoff)nextWrite.then(()=>Handoff.checkpoint({data,log,save,db})).catch(()=>{})
   return nextWrite
 }
 let lastAction=0
@@ -1569,6 +1776,10 @@ function consume(){
 function observe(i,kind,ms,extra={}){
   const s=data.run
   const word=lesson[i],key=wordKey(word)
+  if(strictVocabulary(s)&&extra.ok===null){
+    extra={...extra,checkedKind:kind}
+    kind='feedback'
+  }
   pending.push({at:Date.now(),key,word,kind,ms,session:s.id,method:s.methods[i],
                 repeated:s.repeated[i],position:i+1,size:lesson.length,startedAt:s.startedAt,
                 plays:(s.plays||[]).filter(p=>p.word===key),...extra})
@@ -1589,16 +1800,22 @@ function checkpoint(){
   if(step.learn)learnSet(step.learn,false)
   else beginRebuild()
 }
-function start(due,planned){
-  const words=due ? due.map(r=>r.word) : planned||data.lists[data.selected].words.slice(0,data.count)
+function selectedWords(){
+  return data.lists[data.selected].words.slice(0,data.count)
+}
+function start(due,planned,trial=null){
+  const words=due ? due.map(r=>r.word) : trial?.items.map(item=>item.word)||planned||selectedWords()
   lesson=words
-  const repeated=words.map(word=>!due && (records.some(r=>r.key===wordKey(word))||data.previews.some(e=>e.key===wordKey(word))))
-  const methods=due ? due.map(r=>r.events.at(-1).method) : words.map(()=>data.method)
-  data.run={id:Date.now(),words,methods,repeated,method:due?'Review':data.method,
+  const repeated=words.map(word=>!due && (historyIndex.lookup(wordKey(word))!==undefined||data.previews.some(e=>e.key===wordKey(word))))
+  const methods=due ? due.map(r=>r.events?.at(-1)?.method??r.method) : words.map(()=>data.method)
+  data.run={id:Date.now(),words,methods,repeated,trial,method:due?'Review':data.method,
     tracked:true,breaks:[],prefs:structuredClone(data.prefs),planDate:planned?dayKey():null,
     name:due?'Scheduled review':planned?'Plan · '+dayKey():data.lists[data.selected].name,
     elapsed:0,total:0,step:0,plan:due?[]:practicePlan(words.length,data.method),
     attempt:0,results:[],summary:[],missing:[],retries:[],effort:'',round:'',repairs:[]}
+  if(data.run.prefs?.strictLegacy===true && window.LegacyGrade.eligible(data.run.prefs,words,trial,data.sessions)){
+    data.run.strictLegacy=1
+  }
   if(due)startRound('review')
   else checkpoint()
 }
@@ -1628,6 +1845,16 @@ function checkRebuild(){
     return
   }
   const ms=consume()/s.queue.length
+  if(strictVocabulary(s)){
+    s.results=window.LegacyGrade.rebuild(lesson,s.queue,s.rows)
+    s.missing=s.results.filter(row=>row.ok===false).map(row=>row.id)
+    for(const row of s.results){
+      observe(row.id,'rebuild',ms,{ok:row.ok,verdict:row.verdict,verified:row.verified,close:row.close,
+        attempt:s.attempt+1,range:range(s.queue),moved:row.ok===true&&row.id!==row.target})
+    }
+    s.round='rebuild'
+    return showResult()
+  }
   s.results=grade(s.queue,s.rows,'rebuild')
   s.missing=s.queue.filter(i=>!s.results.some(row=>row.matched===i))
   const unmatched=[...s.missing]
@@ -1655,7 +1882,8 @@ function preparePrompt(){
   s.choices=[]
   if(s.round==='choice'){
     const i=s.queue[s.pos]
-    const others=shuffled(ids(lesson.length).filter(id=>id!==i)).slice(0,3)
+    const pool=shuffled(ids(lesson.length).filter(id=>id!==i))
+    const others=strictVocabulary(s)?window.LegacyGrade.distractors(lesson,i,pool):pool.slice(0,3)
     s.choices=shuffled([i,...others])
   }
   enter('prompt')
@@ -1666,14 +1894,16 @@ function submitAnswer(action){
   const [ja,en]=lesson[id]
   const meaning=s.round==='meaning'||s.round==='choice'
   const answer=action==='skip'?'':s.input
-  const ok=meaning?matchesMeaning(lesson[id],answer,lesson):acceptsKana(ja,answer)
   const retry=s.pos>=lesson.length
   const kind=retry?'retry':s.round
+  const mark=strictVocabulary(s)?window.LegacyGrade.check(lesson,id,kind,answer,s.choices):null
+  const ok=mark?mark.ok:meaning?matchesMeaning(lesson[id],answer,lesson):acceptsKana(ja,answer)
   const effort=action==='skip'?'Forgot':s.effort
   const ms=consume()
-  const confusedWith=!ok&&answer?lesson.find(w=>meaning?norm(w[1])===norm(answer):acceptsKana(w[0],answer))?.[1]:undefined
-  observe(id,kind,ms,{ok,effort,answer,confusedWith})
-  s.results.push({ok,id,answer,kind,effort})
+  const confusedWith=ok===false&&answer?lesson.find(w=>meaning?norm(w[1])===norm(answer):acceptsKana(w[0],answer))?.[1]:undefined
+  observe(id,kind,ms,{ok,...mark,effort,answer,confusedWith})
+  s.results.push({ok,...mark,id,answer,kind,effort})
+  if(ok===null)return advancePrompt()
   const adaptive=s.method==='Adaptive' && s.round==='spelling'
   if(!ok || (adaptive && effort==='Hard')){
     s.queued=adaptive && !retry && delayedRetry(s.queue,s.pos,id)
@@ -1690,7 +1920,10 @@ function roundTitle(s){
 }
 function showResult(){
   const s=data.run
-  s.summary.push({title:roundTitle(s),right:s.results.filter(row=>row.ok).length,n:s.results.length})
+  if(strictVocabulary(s)){
+    const {right,ungraded}=window.LegacyGrade.summary(s.results)
+    s.summary.push({title:roundTitle(s),right,n:s.results.length,ungraded})
+  }else s.summary.push({title:roundTitle(s),right:s.results.filter(row=>row.ok).length,n:s.results.length})
   enter('feedback')
 }
 function advanceResult(){
@@ -1712,14 +1945,87 @@ function finishSession(complete){
   if(screen==='paused')resumeRun()
   if(!complete)consume()
   data.sessions.push({id:s.id,at:Date.now(),method:s.method,name:s.name,count:lesson.length,
-    ms:s.total,complete,newList:complete&&!s.repeated.some(Boolean)&&s.method!=='Review',
-    summary:s.summary,breaks:s.breaks,tracked:s.tracked,prefs:s.prefs,
+    ms:s.total,complete,newList:complete&&!s.trial&&!s.repeated.some(Boolean)&&s.method!=='Review',
+    summary:s.summary,breaks:s.breaks,tracked:s.tracked,prefs:s.prefs,trial:s.trial,
     planDate:s.planDate,keys:s.planDate?s.words.map(wordKey):undefined})
   data.run=null
   screen='summary'
 }
 function dueNow(){
   return records.filter(r=>r.due!==null && r.due<=Date.now()).sort((a,b)=>a.due-b.due)
+}
+
+function trialCandidates(){
+  const excluded=new Set(data.previews.map(event=>event.key))
+  for(const session of data.sessions){
+    for(const item of session.trial?.items||[])excluded.add(item.key)
+  }
+  return selectedWords().filter(word=>!historyIndex.lookup(wordKey(word))&&!excluded.has(wordKey(word)))
+}
+function trialSetup(){
+  const candidates=trialCandidates()
+  return `<section class="focus">${marker('Personal experiment')}
+    <h1>Does one extra try help?</h1>
+    <p>Keep your ${data.method} lesson and current practice settings. About half the words will get one more English-to-kana field after their first practice. Each word has an equal chance.</p>
+    <div class="note">Come back in seven days for a spelling check. Review as usual in between. Results stay on this device and include unfinished lessons.</div>
+    <h2>${escapeText(data.lists[data.selected].name)}</h2>
+    ${candidates.length<2?'<p>Choose another list with at least two words without recorded study, previews or prior assignments.</p>':`
+      <p>Choose at least two meanings you can’t yet spell in Japanese. Only words without recorded study, previews or prior assignments appear here.</p>
+      ${candidates.map((word,index)=>`<label class="choice"><input type="checkbox" name="trialWord" value="${index}">${escapeText(word[1])}</label>`).join('')}
+      <p role="alert" id="error" class="bad"></p>`}
+    <div class="actions">${candidates.length>=2?primary('beginTrial','Start experiment'):''}${button('today','Back to Today','secondary')}</div></section>`
+}
+function startTrial(){
+  const candidates=trialCandidates()
+  const picked=Array.from(app.querySelectorAll('[name=trialWord]:checked'),box=>candidates[Number(box.value)])
+  if(picked.length<2){
+    document.getElementById('error').textContent='Choose at least two words.'
+    return false
+  }
+  start(null,null,assignKanaTrial(picked))
+  return true
+}
+function trialReminder(){
+  const count=trialReviews(data.sessions,historyIndex.lookup,Date.now()).length
+  if(!count)return ''
+  return `<section class="note line"><div><strong>Week check · ${count} remaining in this list</strong>
+    <p>Check these words before restudying. This also counts as a review.</p></div>
+    ${primary('trialReview','Check spelling')}</section>`
+}
+function trialGroup(title,group){
+  const result=group.checked?group.right+'/'+group.checked:'—'
+  const range=group.missing?`${group.right}–${group.upper}`:group.right
+  return `<div class="result"><strong>${title} · ${group.total} assigned</strong>
+    <p>${group.reached} reached · ${duration(group.ms)} recorded practice · ${duration(group.ms/group.total)} per assigned word</p>
+    <p>Week correct ${result} · ${group.missing} without an on-time check</p>
+    <small>Possible correct across all assigned words · ${range} of ${group.total}</small></div>`
+}
+function trialWord(row){
+  const result=row.check===null?'No check yet':(row.correct?'Correct':'Missed')+' · '+date(row.check)
+  const notes=[row.late?'Late':'',row.recent?'Contact within 24h':'',row.restudied?'Restudied':'',
+    row.clockChanged?'Device time changed · check the dates':'',
+    row.changes?row.changes+(row.changes===1?' field':' fields')+' added by you':'',row.extra&&!row.delivered?'Extra field unanswered':'']
+  return `<div class="word"><span>${escapeText(row.word[1])}
+    <small>${row.extra?'Extra':'Usual'} · ${row.attempts} attempts · ${duration(row.ms)}</small></span>
+    <span>${result}<small>${notes.filter(Boolean).join(' · ')}</small></span></div>`
+}
+function trialResults(){
+  const trials=data.sessions.filter(session=>session.trial)
+  if(!trials.length)return ''
+  const reports=trials.reverse().map(session=>{
+    const {target,usual,extra,rows,unallocated}=trialReport(session,historyIndex.lookup)
+    return `<details><summary>${escapeText(session.name)} · ${date(session.id)} · ${session.complete?'Completed':'Partial'}</summary>
+      <p>${session.method} · ${session.prefs.guided?'Guided':'Custom'} · ${duration(session.ms)} initial lesson</p>
+      ${unallocated?`<p>${duration(unallocated)} of the lesson could not be assigned to either group within the window.</p>`:''}
+      <p>Check between ${date(target)} and ${date(target+day)}.</p>
+      ${trialGroup('Usual practice',usual)}${trialGroup('Extra kana',extra)}
+      <p>${extra.delivered} of ${extra.total} assigned extra fields answered or skipped.</p>
+      ${rows.map(trialWord).join('')}</details>`
+  })
+  return `<section class="card"><h2>One extra kana attempt</h2>
+    <p>The first scheduled spelling check must start at least seven days after the lesson began and finish before day eight. Review as usual in between. Late checks appear separately. Missing answers widen the possible range.</p>
+    ${reports.join('')}
+    <small>Time includes logged practice and corrections up to the check or day eight, whichever comes first. Shared screens split time across words. One small list can be misleading.</small></section>`
 }
 
 function topBar(){
@@ -1740,7 +2046,7 @@ function today(){
   const upcoming=records.map(r=>r.due).filter(Boolean).sort((a,b)=>a-b)
   const review=due.length ? `<section class="note line"><div><strong>${due.length} ${due.length===1?'word':'words'} due</strong><p>Try recalling the kana before seeing the answers.</p></div>${primary('review','Review now')}</section>`:
     upcoming.length?`<div class="note">Next kana check · ${date(upcoming[0])}</div>`:''
-  return `${review}${scheduled?scheduleCard():''}<div class="hero"><section>${marker(scheduled?'Other practice':'Vocabulary practice')}
+  return `${window.Study?.entry()||''}${trialReminder()}${review}${scheduled?scheduleCard():''}<div class="hero"><section>${marker(scheduled?'Other practice':'Vocabulary practice')}
     <h1>${escapeText(selected.name)}</h1><p>Learn in small groups, rebuild each pair from memory and test your recall over time.</p>
     <div class="actions">${primary('start','Start lesson')}${button('listen-'+data.selected,'Listen','secondary')}<span>${data.count} words · ${data.method}</span></div>
     </section>${document.querySelector('#scene').innerHTML}</div>
@@ -1750,7 +2056,9 @@ function today(){
     <label>Word list<select id="list">${data.lists.map((l,i)=>option(i,l.name,i===data.selected)).join('')}</select></label>
     <label>Words from the start<select id="length">${lengths.map(n=>option(n,n+' words',data.count===n)).join('')}</select></label>
     ${Object.entries(strategies).map(([method,hint])=>`<label class="choice"><input type="radio" name="mode" value="${method}" ${data.method===method?'checked':''}><span><strong>${method}</strong><small>${hint}</small></span></label>`).join('')}
-    ${button('new','+ Add vocabulary','secondary')}</section>
+    ${button('new','+ Add vocabulary','secondary')}<hr>
+    ${button('trialSetup','Try a personal experiment','secondary')}
+    <p class="small">Compare your routine with one extra kana attempt using words from this list.</p></section>
     <section class="card"><h2>Today’s workload</h2>
     <div class="line"><strong class="count serif">${plan.reduce((sum,p)=>sum+p.items.length,0)}</strong>
     <span class="tag">${plan.length} checkpoints</span></div>
@@ -1770,7 +2078,7 @@ function library(){
     <p>${l.words.length} words · ${l.words.filter(w=>records.some(r=>r.key===wordKey(w))).length} started</p></div>
     <div class="library-actions">${button('listen-'+i,'Listen','secondary')}${button('use-'+i,'Choose list','primary')}</div></div>`).join('')}
     <details><summary>Pronunciation and credits</summary>
-    <p>Native recordings by Tofugu and WaniKani · CC BY-SA 4.0. Original MP3s renamed for Android. Source at github.com/tofugu/japanese-vocabulary-pronunciation-audio. License at creativecommons.org/licenses/by-sa/4.0/.</p>
+    <p>Recordings by Tofugu and WaniKani · CC BY-SA 4.0. Original MP3s renamed for Android. Source at github.com/tofugu/japanese-vocabulary-pronunciation-audio. License at creativecommons.org/licenses/by-sa/4.0/.</p>
     <p>Device buttons use speech synthesis. Install Japanese and English voices in your device’s text-to-speech settings. This independent study aid uses kana for answers. Type ティーシャツ for Tシャツ and omit the leading wave mark on suffixes.</p></details>`
 }
 function editor(){
@@ -1796,8 +2104,9 @@ function rebuild(){
   const s=data.run
   return `${marker(`Rebuild · Check ${s.step+1} of ${s.plan.length}`)}<h1>Words ${range(s.queue)}</h1>
     <p>Enter both sides in any order. Submit the entire set to see feedback.</p>
+    ${strictInstruction(s,'rebuild')}
     <form class="card">${s.queue.map((id,i)=>`<div class="fields"><span>${id+1}</span>${field(i,0,'Japanese · kana',s.rows[i][0])}${field(i,1,'English',s.rows[i][1])}</div>`).join('')}
-    ${s.confirmBlank?'<p class="note" role="alert">Submit empty fields as missed or keep typing.</p>':''}
+    ${s.confirmBlank?'<p class="note" role="alert">'+(strictVocabulary(s)?'Leave blanks ungraded or keep typing.':'Submit empty fields as missed or keep typing.')+'</p>':''}
     <div class="actions">${primary('check',s.confirmBlank?'Submit with blanks':'Check answers')}</div></form>`
 }
 function promptView(){
@@ -1811,10 +2120,11 @@ function promptView(){
     <progress value="${s.pos}" max="${s.queue.length}" aria-label="Answers saved"></progress>
     <div class="card"><div class="center ${english?'jp':'serif big'}" lang="${english?'ja':'en'}">${escapeText(english?ja:en)}</div>
     ${listenButtons(lesson[s.queue[s.pos]],english?"ja":"en")}
+    ${strictInstruction(s,choice?'choice':english?'en':'kana',s.queue[s.pos])}
     <hr>${choice?options:field(0,english?1:0,english?'English':'Japanese · kana',s.input)}
     <fieldset><legend>How did that feel? · optional</legend>
     ${['Hard','Okay','Easy'].map(v=>`<label><input type="radio" name="effort" value="${v}" ${s.effort===v?'checked':''}> ${v}</label>`).join('')}</fieldset>
-    <div class="actions">${primary('commit','Submit')}${button('skip','I forgot','secondary')}</div>
+    <div class="actions">${primary('commit','Submit')}${button('skip',strictVocabulary(s)?'Skip':'I forgot','secondary')}</div>
     <p role="alert" id="error" class="bad"></p></div>`
 }
 function correction(){
@@ -1823,6 +2133,7 @@ function correction(){
   const [ja,en]=lesson[result.id]
   return `${marker('Correction')}<h1>${result.ok?'Correct with effort':'Take another look'}</h1>
     <div class="card study center"><div class="jp" lang="ja">${escapeText(ja)}</div><span class="big">${escapeText(en)}</span>${listenButtons(lesson[result.id])}</div>
+    ${result.close?'<p>Close spelling. Check each character against the model.</p>':''}
     <p>Your answer · ${escapeText(result.answer||'Skipped')}</p><p>${s.queued?'Try this one again after two other words.':'Practise this word before moving on.'}</p>
     <div class="actions">${primary('continue','Start correction')}</div>`
 }
@@ -1831,11 +2142,13 @@ function feedback(){
   const count=s.summary.at(-1)
   const paired=s.round==='rebuild'
   const moved=paired?s.results.filter(row=>row.ok&&row.id!==row.target).length:0
-  return `${marker(count.title)}<h1>${count.right} of ${count.n} correct</h1>
+  return `${marker(count.title)}<h1>${roundCount(count,true)}</h1>
     ${moved?`<p>${moved} in a different position. Full credit for each correct pair.</p>`:''}
     <div class="card">${s.results.map(r=>{
       const [ja,en]=lesson[r.id]
       const written=paired?[r.ja||'Blank',r.en||'Blank'].join(' · '):r.answer||'Skipped'
+      if(strictVocabulary(s)&&r.ok!==true)return `<div class="result"><p>${escapeText(written)}</p>
+        ${window.LegacyGrade.correction(r,lesson[r.id])}${listenButtons(lesson[r.id])}</div>`
       return `<div class="result"><strong class="${r.ok?'good':'bad'}">${r.ok?'✓ Correct':'× Missed'}${r.kind==='retry'?' · Retry':''}</strong>
       <div>${escapeText(written)}</div><p>${paired&&!r.ok?'Missing pair':'Model'} · <b lang="ja">${escapeText(ja)}</b> · ${escapeText(en)}</p>${listenButtons(lesson[r.id])}</div>`
     }).join('')}</div><div class="actions">${primary('advance',paired&&s.missing.length?'Practise misses':'Continue')}</div>`
@@ -1844,7 +2157,8 @@ function summary(){
   const session=data.sessions.at(-1)
   return `${marker(escapeText(session.name)+' · '+session.method)}<h1>${session.complete?'Session complete':'Session ended'}</h1>
     <p>${session.count} words assigned</p>${session.tracked?sessionTime(session):duration(session.ms)+' active'}
-    <div class="card">${session.summary.map(s=>`<div class="word"><span>${s.title}</span><strong>${ratio(s)}</strong></div>`).join('')||'No completed rounds.'}</div>
+    <div class="card">${session.summary.map(s=>`<div class="word"><span>${s.title}</span><strong>${roundCount(s)}</strong></div>`).join('')||'No completed rounds.'}</div>
+    ${session.trial?`<p class="note">Week check opens ${date(trialTarget(session))}. Come back to Today to check all ${session.count} words.</p>`:''}
     <p>See first attempts, retries and your upcoming checks in Progress.</p><div class="actions">${primary('progress','See progress')}${button('today','Today')}</div>`
 }
 
@@ -1867,11 +2181,11 @@ function learningCost(records,method){
   return {started:cohort.length,passed:passed.length,tries:typical('tries'),
           contacts:typical('contacts'),time:typical('active')}
 }
-function methodCard(method){
-  const c=weekComparison(records,method)
+function methodCard(method,ordinaryRecords){
+  const c=weekComparison(ordinaryRecords,method)
   if(!c.total) return ''
-  const cost=learningCost(records,method)
-  const sessions=data.sessions.filter(s=>s.method===method&&s.complete)
+  const cost=learningCost(ordinaryRecords,method)
+  const sessions=data.sessions.filter(s=>s.method===method&&s.complete&&!s.trial)
   const minutesSpent=sessions.reduce((sum,s)=>sum+s.ms,0)
   return `<section class="card"><h2>${method}</h2><p>${c.total} words started · ${sessions.length} lessons completed in ${duration(minutesSpent)}</p>
     <h3>First correct kana after 24h+ away</h3>
@@ -1883,32 +2197,33 @@ function methodCard(method){
     ${label('Day 7 correct',c.n?`${c.right}/${c.n}`:'—')}
     ${label('Per 10 min',c.efficiency===null?'—':c.efficiency.toFixed(1))}</div>
     <p class="small">${c.n?`${duration(c.time)} before the eligible checks. `:''}${c.tested-c.n} late or repeated-study results excluded.</p>
-    ${c.n>=6?`<div class="note">At this pace, about ${Math.round(10*c.right/c.n)} of 10 similar new words could be recalled on day seven. Based on ${c.n} checks.</div>`:
-      `<p class="small">A 10-word projection appears at 6 eligible checks.</p>`}</section>`
+    <p class="small">${c.n} of ${c.total} words contributed to this score. Missing or excluded words could change the comparison.</p></section>`
 }
 function progress(){
   const due=dueNow()
-  const checks=records.filter(r=>r.lastReview)
+  const experimental=new Set(data.sessions.flatMap(session=>session.trial?.items.map(item=>item.key)||[]))
+  const ordinaryRecords=records.filter(record=>!experimental.has(record.key))
+  const checks=records.filter(r=>r.lastReview&&r.gap>=day)
   const passed=checks.filter(r=>r.lastReview.ok)
-  if(!records.length)return `${marker('Progress')}<h1>Your learning history</h1><p>Study your first words to see contacts, effort and recall over time.</p><div class="actions">${primary('today','Choose a lesson')}</div>`
+  if(!records.length)return `${marker('Progress')}<h1>Your learning history</h1>${trialResults()}<p>Study your first words to see contacts, effort and recall over time.</p><div class="actions">${primary('today','Choose a lesson')}</div>`
   const list=records.map((r,i)=>`<button class="wordlink" data-act="word-${i}"><span><strong>${escapeText(r.word[1])}</strong>
       <small>${effortSummary(r)}</small></span><span>${statusOf(r,Date.now())}
       <small>${r.events.length} contacts · ${duration(r.active)} ›</small></span></button>`).join('')
   return `${marker('Progress')}<h1>Your learning history</h1>
     <div class="metrics card">${label('Words started',records.length)}${label('Last delayed check correct',checks.length?`${passed.length}/${checks.length}`:'—')}${label('Active time',duration(records.reduce((sum,r)=>sum+r.active,0)))}</div>
     ${due.length?`<div class="note line">${due.length} due for review ${primary('review','Review now')}</div>`:''}
-    ${confusionList(log)}${patterns()}
+    ${trialResults()}${confusionList(log)}${patterns()}
     <h2>Word history</h2><p>Choose a meaning for its timeline. Recent accuracy covers up to five exercises.</p>
     <section class="card">${list}</section>
     <h2>How strategies compare</h2>
-    <p>Each word belongs to the method you tried first. Compare correct day-seven answers per ten prior active minutes, including earlier reviews.</p>
-    ${Object.keys(strategies).map(methodCard).join('')}
+    <p>Outside experiments, each word belongs to the method you tried first. Compare correct day-seven answers per ten prior active minutes, including earlier reviews.</p>
+    ${Object.keys(strategies).map(method=>methodCard(method,ordinaryRecords)).join('')}
     <details><summary>How to read this comparison</summary>
       <p>Week checks count the first scheduled kana response at least seven days after your first kana attempt. The comparison includes responses from days 7 to 8 (168 to under 192 hours), after at least 24 hours away. Repeating a lesson or changing methods before the check excludes the word. Missing checks stay unscored.</p>
-      <p>Different lists, prior knowledge, incomplete lessons and practice outside the app can affect results. Forecasts assume similar material and practice habits. Use fresh lists of the same size to compare methods.</p></details>
+      <p>Different lists, prior knowledge, incomplete lessons and practice outside the app can affect results. Use fresh lists of the same size to compare methods.</p></details>
     <h2>Sessions</h2>${data.sessions.slice().reverse().map(s=>`<details><summary>${escapeText(s.name)} · ${s.method} · ${duration(s.ms)}</summary>
       <p>${date(s.at)} · ${s.complete?'Completed':'Partial'} · ${s.count} assigned</p>${sessionTime(s)}
-      ${s.summary.map(x=>`<div class="word">${x.title}<strong>${ratio(x)}</strong></div>`).join('')}</details>`).join('')}`
+      ${s.summary.map(x=>`<div class="word">${x.title}<strong>${roundCount(x)}</strong></div>`).join('')}</details>`).join('')}`
 }
 function wordView(){
   const r=records[detailIndex]
@@ -1917,12 +2232,17 @@ function wordView(){
   const timed=scored.filter(e=>e.kind==='spelling' || e.kind==='review')
   const last=timed.at(-1)
   const details=r.events.map((event,i)=>{
-    const outcome=event.ok===undefined?'':event.ok?'Correct':'Missed'
-    const info=[outcome,event.selfChecked?'Self-checked':'',outputs[event.mode],cues[event.cue],event.assisted?'Assisted':'',event.position?`Word ${event.position}/${event.size}`:'',event.effort,event.moved?'Different row':'',event.range?`Set ${event.range}`:''].filter(Boolean)
-    return `<div class="word"><span>${i+1}. ${tasks[event.kind]}<small>${date(event.at)} · ${event.method}</small>
+    const outcome=event.ok===null?(event.verdict==='skipped'?'Skipped':'Ungraded'):event.ok===undefined?'':event.ok?'Correct':'Missed'
+    const activity=event.ok===null&&drills.includes(event.checkedKind)?event.checkedKind:event.kind
+    const info=[outcome,event.selfChecked?'Self-checked':'',outputs[event.mode],cues[event.cue],
+      event.source==='trial'?'Extra trial field':'',event.source==='learner'?'Added by you':'',
+      event.requested&&event.requested!==event.mode?'Switched from '+outputs[event.requested]:'',
+      event.readInstead?'Written prompt requested':'',event.assisted?'Assisted':'',
+      event.position?`Word ${event.position}/${event.size}`:'',event.effort,event.moved?'Different row':'',event.range?`Set ${event.range}`:''].filter(Boolean)
+    return `<div class="word"><span>${i+1}. ${tasks[activity]}<small>${date(event.at)} · ${event.method}</small>
       ${event.confusedWith?`<small>Matched · ${escapeText(event.confusedWith)}</small>`:''}
       ${event.guesses?.length?`<small>Heard · ${event.guesses.map(g=>escapeText(g.text)+(g.score==null?'':' ('+Math.round(100*g.score)+'%)')).join(' / ')}</small>`:''}
-      ${event.plays?.length?`<small>Audio requests · ${event.plays.map(p=>p.lang+' '+date(p.at)).join(', ')}</small>`:''}</span>
+      ${event.plays?.length?`<small>Playback contacts · ${event.plays.map(p=>p.lang+' '+date(p.at)).join(', ')}</small>`:''}</span>
       <span>${info.join(' · ')}<small>${duration(event.ms)}${i?' · '+describeGap(event.at-r.events[i-1].at)+' since prior contact':''}</small></span></div>`
   }).reverse().join('')
   return `<section class="focus">${button('progress','← All words')}
@@ -1955,11 +2275,12 @@ function render(focus=true){
   cancelSpeech()
   stopAudio()
   shownWords=[]
-  const pages={today,settings,practice,planner,library,listen:listenList,progress,word:wordView,new:editor,learn,rebuild,prompt:promptView,feedback,
+  const pages={course:()=>Study.view(),today,trialSetup,settings,practice,planner,library,listen:listenList,progress,word:wordView,new:editor,learn,rebuild,prompt:promptView,feedback,
                correction,summary,paused}
   const screenBody=pages[screen]()
   app.innerHTML=topBar()+`<main class="${data.run?'focus':''}">${screenBody}</main>
-    <footer><span>Saved on this device</span><span>Japanese Learning App · 0.4.0</span></footer>`
+    <footer><span>Saved on this device</span><span>Japanese Learning App · 0.5.4</span></footer>`
+  if(screen==='course')Study.bind()
   if(focus){
     const h=app.querySelector('h1')
     h.tabIndex=-1
@@ -1978,9 +2299,21 @@ function render(focus=true){
 }
 function handle(action){
   const s=data.run
+  if(action==='course'&&!s){
+    screen='course'
+    Study.resume()
+    render()
+    return false
+  }
   if(screen==='planner' && (['today','library','progress','planner','generate'].includes(action)||action.startsWith('date-')) &&
      hasDraftChanges()&&!confirm('Discard the unsaved changes to this day?'))return false
-  if(['today','progress','library','new','settings'].includes(action))screen=action
+  if(['today','progress','library','new','settings','trialSetup'].includes(action))screen=action
+  else if(action==='beginTrial')return startTrial()
+  else if(action==='trialReview'){
+    const due=trialReviews(data.sessions,historyIndex.lookup,Date.now())
+    if(due.length)start(due)
+    else screen='today'
+  }
   else if(action==='planner')editDate(dayKey())
   else if(action.startsWith('date-'))editDate(action.slice(5))
   else if(action==='generate'){
@@ -2037,7 +2370,7 @@ function handle(action){
     }else if(!checkPractice(action==='forgotPractice'))return false
     enter('practice')
   }else if(action==='nextPractice'||action==='extra'){
-    if(action==='extra')s.practice.steps.push(stepFor(document.getElementById('extra').value))
+    if(action==='extra')s.practice.steps.push({...stepFor(document.getElementById('extra').value),source:'learner'})
     enter('practice')
     nextPractice()
   }
@@ -2063,7 +2396,7 @@ function handle(action){
   }else if(action==='start'||action==='planned'){
     const planned=action==='planned'?data.plans[dayKey()]:null
     if(action==='planned'&&!planned)return true
-    const selected=(planned||data.lists[data.selected].words.slice(0,data.count)).map(wordKey)
+    const selected=(planned||selectedWords()).map(wordKey)
     if(dueNow().some(r=>selected.includes(r.key)) && !confirm('These words have a due check. Studying now postpones the check and affects the comparison. Continue?'))return false
     start(null,planned)
   }else if(action==='review'){
@@ -2160,6 +2493,7 @@ app.addEventListener('click',async e=>{
   }
   const b=e.target.closest('[data-act]')
   if(!b || !ready || busy || e.detail>1)return
+  if(screen==='course'&&b.dataset.act!=='course')Study.pause()
   charge()
   if(!handle(b.dataset.act))return
   busy=true
@@ -2173,6 +2507,7 @@ app.addEventListener('click',async e=>{
   }finally{busy=false}
 })
 function cover(){
+  if(screen==='course'&&ready&&!busy)window.Study?.pause()
   if(!ready || busy || !data.run || screen==='paused')return
   pauseRun('Hidden')
   save()
@@ -2180,6 +2515,7 @@ function cover(){
 }
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){stopAudio();cover()}
+  else if(ready&&screen==='course')Study.resume()
   else if(ready && !busy && screen==='today')render(false)
 })
 window.addEventListener('pagehide',()=>{stopAudio();cover()})
@@ -2188,10 +2524,38 @@ const ticker=setInterval(()=>{
   if(data.run && screen!=='paused'){
     charge(false)
     save()
-  }else if(screen==='today' && !app.contains(document.activeElement))render(false)
+  }else if(screen==='today' && !document.querySelector('dialog[open]') && !app.contains(document.activeElement))render(false)
 },15000)
 app.textContent='Opening your study history…'
-openStorage()
 </script>
+<script src="grading.js"></script>
+<script src="course.js"></script>
+<script src="kana.js"></script>
+<script src="document-save.js"></script>
+<script src="recovery.js"></script>
+<script src="startup-recover.js"></script>
+<script src="import-outcomes.js"></script>
+<script src="imports.js"></script>
+<script src="voice.js"></script>
+<script src="budget.js"></script>
+<script src="research.js"></script>
+<script src="abilities.js"></script>
+<script src="listening.js"></script>
+<script src="course-fixes.js"></script>
+<script src="course-audio.js"></script>
+<script src="guidance.js"></script>
+<script src="handoff.js"></script>
+<script src="vocab-study.js"></script>
+<script src="placement.js"></script>
+<script src="practical.js"></script>
+<script src="legacy-grade.js"></script>
+<script src="field-review.js"></script>
+<script src="answer-repairs.js"></script>
+<script src="testout.js"></script>
+<script src="textbook.js"></script>
+<script src="disputes.js"></script>
+<script src="study.js"></script>
+<script src="install.js"></script>
+<script>openStorage()</script>
 </html>
 
